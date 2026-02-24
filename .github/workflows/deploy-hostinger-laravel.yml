@@ -1,0 +1,73 @@
+name: Deploy Laravel API to Hostinger
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-api-hostinger
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.HOSTINGER_SSH_HOST }}
+          username: ${{ secrets.HOSTINGER_SSH_USERNAME }}
+          password: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
+          port: ${{ secrets.HOSTINGER_SSH_PORT || 22 }}
+          script_stop: true
+          script: |
+            set -e
+
+            APP_DIR="${{ secrets.HOSTINGER_API_APP_DIR }}"
+            if [ -z "$APP_DIR" ]; then
+              echo "HOSTINGER_API_APP_DIR secret is required"
+              exit 1
+            fi
+
+            cd "$APP_DIR"
+
+            if [ ! -d .git ]; then
+              echo "No git repo found in $APP_DIR. Clone the api repo on the server first."
+              exit 1
+            fi
+
+            git fetch origin master
+            git checkout master
+            # Deployment target should mirror remote exactly (supports force-pushes).
+            git reset --hard origin/master
+
+            PHP_BIN="${{ secrets.HOSTINGER_PHP_BIN }}"
+            if [ -z "$PHP_BIN" ]; then
+              if [ -x /opt/alt/php84/usr/bin/php ]; then
+                PHP_BIN="/opt/alt/php84/usr/bin/php"
+              else
+                PHP_BIN="$(command -v php)"
+              fi
+            fi
+
+            COMPOSER_BIN="$(command -v composer)"
+
+            echo "Using PHP binary: $PHP_BIN"
+            "$PHP_BIN" -v
+            "$PHP_BIN" "$COMPOSER_BIN" --version
+
+            "$PHP_BIN" "$COMPOSER_BIN" install --no-dev --prefer-dist --optimize-autoloader --no-interaction
+
+            "$PHP_BIN" artisan migrate --force
+
+            "$PHP_BIN" artisan optimize:clear
+            "$PHP_BIN" artisan config:cache
+            "$PHP_BIN" artisan route:cache
+
+            # API-only app may not rely on views, but this is harmless if present.
+            "$PHP_BIN" artisan view:cache || true
+
+            # Restart queues if a worker is running on the server.
+            "$PHP_BIN" artisan queue:restart || true

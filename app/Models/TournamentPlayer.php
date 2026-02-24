@@ -1,0 +1,85 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class TournamentPlayer extends Model
+{
+    use HasFactory;
+
+    protected $guarded = [];
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'double_win' => 'boolean',
+            'double_lose' => 'boolean',
+            'eliminated' => 'boolean',
+            'score' => 'decimal:6',
+            'checked_in_at' => 'datetime',
+        ];
+    }
+
+    public function tournament(): BelongsTo
+    {
+        return $this->belongsTo(Tournament::class);
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    public function category(): BelongsTo
+    {
+        return $this->belongsTo(TournamentCategory::class, 'category_id');
+    }
+
+    public function group(): BelongsTo
+    {
+        return $this->belongsTo(TournamentGroup::class, 'group_id');
+    }
+
+    public function checkedInByUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'checked_in_by');
+    }
+
+    public function groupMemberships(): HasMany
+    {
+        return $this->hasMany(TournamentGroupMember::class, 'player_id');
+    }
+
+    public function groups(): BelongsToMany
+    {
+        return $this->belongsToMany(TournamentGroup::class, 'tournament_group_members', 'player_id', 'group_id');
+    }
+
+    public function matchesAsParticipant1(): HasMany
+    {
+        return $this->hasMany(TournamentMatch::class, 'participant1_id');
+    }
+
+    public function matchesAsParticipant2(): HasMany
+    {
+        return $this->hasMany(TournamentMatch::class, 'participant2_id');
+    }
+
+    public function wonMatches(): HasMany
+    {
+        return $this->hasMany(TournamentMatch::class, 'winner_player_id');
+    }
+
+    public function placements(): HasMany
+    {
+        return $this->hasMany(TournamentResult::class, 'participant_id');
+    }
+}

@@ -1,0 +1,388 @@
+<?php
+
+namespace Tests\Feature\Api\V1;
+
+use App\Models\City;
+use App\Models\Province;
+use App\Models\Region;
+use App\Models\Tournament;
+use App\Models\User;
+use App\Models\UserAddress;
+use Illuminate\Auth\Notifications\VerifyEmail;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+class AuthApiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_can_register_and_receives_verification_notification(): void
+    {
+        Notification::fake();
+        [$region, $province, $city] = $this->createLocationHierarchy();
+
+        $response = $this->postJson('/api/v1/auth/register', [
+            'first_name' => 'New',
+            'last_name' => 'Player',
+            'gender' => 'do_not_specify',
+            'username' => 'newplayer',
+            'email' => 'newplayer@example.com',
+            'region_id' => $region->id,
+            'province_id' => $province->id,
+            'city_id' => $city->id,
+            'password' => 'password123',
+            'password_confirmation' => 'password123',
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('user.email', 'newplayer@example.com')
+            ->assertJsonPath('user.first_name', 'New')
+            ->assertJsonPath('user.last_name', 'Player')
+            ->assertJsonPath('user.gender', 'do_not_specify')
+            ->assertJsonPath('user.address.city_id', $city->id)
+            ->assertJsonPath('user.email_verified_at', null);
+
+        $user = User::query()->where('email', 'newplayer@example.com')->firstOrFail();
+        $this->assertDatabaseHas('user_addresses', [
+            'user_id' => $user->id,
+            'region_id' => $region->id,
+            'province_id' => $province->id,
+            'city_id' => $city->id,
+        ]);
+
+        Notification::assertSentTo($user, VerifyEmail::class);
+    }
+
+    public function test_unverified_user_cannot_login(): void
+    {
+        $password = 'password123';
+        $user = User::factory()->unverified()->create([
+            'email' => 'pending@example.com',
+            'username' => 'pending-player',
+            'password' => bcrypt($password),
+        ]);
+
+        $response = $this->postJson('/api/v1/auth/login', [
+            'login' => $user->email,
+            'password' => $password,
+            'device_name' => 'test-suite',
+        ]);
+
+        $response->assertForbidden()
+            ->assertJsonPath('verification_required', true);
+
+        $this->assertDatabaseCount('personal_access_tokens', 0);
+    }
+
+    public function test_register_requires_manual_location_fields(): void
+    {
+        $response = $this->postJson('/api/v1/auth/register', [
+            'first_name' => 'No',
+            'last_name' => 'Location',
+            'gender' => 'male',
+            'username' => 'no-location-user',
+            'email' => 'noloc@example.com',
+            'password' => 'password123',
+            'password_confirmation' => 'password123',
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['region_id', 'province_id', 'city_id']);
+    }
+
+    public function test_verified_user_can_login_with_username(): void
+    {
+        $password = 'password123';
+        $user = User::factory()->create([
+            'email' => 'verified@example.com',
+            'username' => 'verified-player',
+            'password' => bcrypt($password),
+            'email_verified_at' => now(),
+        ]);
+
+        $response = $this->postJson('/api/v1/auth/login', [
+            'login' => $user->username,
+            'password' => $password,
+            'device_name' => 'test-suite',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('token_type', 'Bearer')
+            ->assertJsonPath('user.id', $user->id)
+            ->assertJsonStructure([
+                'access_token',
+                'token_type',
+                'user' => ['id', 'name', 'first_name', 'last_name', 'gender', 'username', 'email', 'email_verified_at'],
+            ]);
+
+        $this->assertDatabaseCount('personal_access_tokens', 1);
+    }
+
+    public function test_verified_user_can_login_with_legacy_email_payload_key(): void
+    {
+        $password = 'password123';
+        $user = User::factory()->create([
+            'email' => 'legacy@example.com',
+            'username' => 'legacy-player',
+            'password' => bcrypt($password),
+            'email_verified_at' => now(),
+        ]);
+
+        $response = $this->postJson('/api/v1/auth/login', [
+            'email' => $user->email,
+            'password' => $password,
+            'device_name' => 'legacy-client',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('token_type', 'Bearer')
+            ->assertJsonPath('user.id', $user->id);
+
+        $this->assertDatabaseCount('personal_access_tokens', 1);
+    }
+
+    public function test_resend_verification_uses_generic_message_and_only_notifies_unverified_users(): void
+    {
+        Notification::fake();
+        $verified = User::factory()->create([
+            'email' => 'verified-resend@example.com',
+            'email_verified_at' => now(),
+        ]);
+        $unverified = User::factory()->unverified()->create([
+            'email' => 'pending-resend@example.com',
+        ]);
+
+        $missingResponse = $this->postJson('/api/v1/auth/resend-verification', [
+            'email' => 'missing@example.com',
+        ]);
+        $verifiedResponse = $this->postJson('/api/v1/auth/resend-verification', [
+            'email' => $verified->email,
+        ]);
+        $unverifiedResponse = $this->postJson('/api/v1/auth/resend-verification', [
+            'email' => $unverified->email,
+        ]);
+
+        $expectedMessage = 'If an unverified account exists for this email address, a verification email has been sent.';
+
+        $missingResponse->assertOk()
+            ->assertJsonPath('message', $expectedMessage);
+        $verifiedResponse->assertOk()
+            ->assertJsonPath('message', $expectedMessage);
+        $unverifiedResponse->assertOk()
+            ->assertJsonPath('message', $expectedMessage);
+
+        Notification::assertSentTo($unverified, VerifyEmail::class);
+        Notification::assertNotSentTo($verified, VerifyEmail::class);
+    }
+
+    public function test_verification_link_marks_email_as_verified(): void
+    {
+        $user = User::factory()->unverified()->create([
+            'email' => 'verifyme@example.com',
+        ]);
+
+        $verificationUrl = URL::temporarySignedRoute(
+            'verification.verify',
+            now()->addMinutes(60),
+            [
+                'id' => $user->id,
+                'hash' => sha1($user->getEmailForVerification()),
+            ]
+        );
+
+        $response = $this->getJson($verificationUrl);
+
+        $response->assertOk()
+            ->assertJsonPath('message', 'Email verified successfully.');
+
+        $user->refresh();
+        $this->assertNotNull($user->email_verified_at);
+    }
+
+    public function test_unverified_user_is_blocked_on_verified_protected_routes(): void
+    {
+        $organizer = User::factory()->create();
+        $unverifiedPlayer = User::factory()->unverified()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Verified Gate Cup',
+            'status' => 'registration_open',
+        ]);
+
+        Sanctum::actingAs($unverifiedPlayer);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertForbidden()
+            ->assertJsonPath('message', 'Your email address is not verified.');
+    }
+
+    public function test_can_register_with_optional_profile_image(): void
+    {
+        Notification::fake();
+        Storage::fake('public');
+        [$region, $province, $city] = $this->createLocationHierarchy();
+
+        $response = $this->post('/api/v1/auth/register', [
+            'first_name' => 'Image',
+            'last_name' => 'Player',
+            'gender' => 'female',
+            'username' => 'image-player',
+            'email' => 'imageplayer@example.com',
+            'region_id' => $region->id,
+            'province_id' => $province->id,
+            'city_id' => $city->id,
+            'password' => 'password123',
+            'password_confirmation' => 'password123',
+            'profile_image' => UploadedFile::fake()->image('avatar.jpg'),
+        ], [
+            'Accept' => 'application/json',
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('user.username', 'image-player');
+
+        $user = User::query()->where('email', 'imageplayer@example.com')->firstOrFail();
+        $this->assertNotNull($user->profile_image_path);
+        $this->assertStringContainsString('/storage/profile-images/', (string) $response->json('user.profile_image_url'));
+        Storage::disk('public')->assertExists((string) $user->profile_image_path);
+    }
+
+    public function test_verified_user_can_view_profile_settings_payload(): void
+    {
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+        [$region, $province, $city] = $this->createLocationHierarchy();
+        UserAddress::query()->create([
+            'user_id' => $user->id,
+            'region_id' => $region->id,
+            'province_id' => $province->id,
+            'city_id' => $city->id,
+        ]);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->getJson('/api/v1/auth/profile');
+
+        $response->assertOk()
+            ->assertJsonPath('user.id', $user->id)
+            ->assertJsonPath('user.address.city_id', $city->id)
+            ->assertJsonPath('user.profile_image_url', null);
+    }
+
+    public function test_verified_user_can_update_profile_fields_location_and_image(): void
+    {
+        Storage::fake('public');
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+            'profile_image_path' => "profile-images/999/old-avatar.jpg",
+        ]);
+        Storage::disk('public')->put((string) $user->profile_image_path, 'old-image');
+
+        [$regionA, $provinceA, $cityA] = $this->createLocationHierarchy('Region A', 'Province A', 'City A');
+        [$regionB, $provinceB, $cityB] = $this->createLocationHierarchy('Region B', 'Province B', 'City B');
+
+        UserAddress::query()->create([
+            'user_id' => $user->id,
+            'region_id' => $regionA->id,
+            'province_id' => $provinceA->id,
+            'city_id' => $cityA->id,
+        ]);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->post('/api/v1/auth/profile', [
+            '_method' => 'PATCH',
+            'first_name' => 'Updated',
+            'last_name' => 'Player',
+            'gender' => 'male',
+            'username' => 'updated-player',
+            'region_id' => $regionB->id,
+            'province_id' => $provinceB->id,
+            'city_id' => $cityB->id,
+            'profile_image' => UploadedFile::fake()->image('new-avatar.png'),
+        ], [
+            'Accept' => 'application/json',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('user.first_name', 'Updated')
+            ->assertJsonPath('user.last_name', 'Player')
+            ->assertJsonPath('user.name', 'Updated Player')
+            ->assertJsonPath('user.gender', 'male')
+            ->assertJsonPath('user.username', 'updated-player')
+            ->assertJsonPath('user.address.city_id', $cityB->id);
+
+        $user->refresh();
+        $this->assertNotNull($user->profile_image_path);
+        $this->assertNotSame("profile-images/999/old-avatar.jpg", $user->profile_image_path);
+        Storage::disk('public')->assertMissing("profile-images/999/old-avatar.jpg");
+        Storage::disk('public')->assertExists((string) $user->profile_image_path);
+
+        $this->assertDatabaseHas('user_addresses', [
+            'user_id' => $user->id,
+            'region_id' => $regionB->id,
+            'province_id' => $provinceB->id,
+            'city_id' => $cityB->id,
+        ]);
+    }
+
+    public function test_verified_user_can_remove_profile_image(): void
+    {
+        Storage::fake('public');
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+        $path = "profile-images/{$user->id}/avatar.jpg";
+        $user->profile_image_path = $path;
+        $user->save();
+
+        Storage::disk('public')->put($path, 'existing-image');
+
+        Sanctum::actingAs($user);
+
+        $response = $this->patchJson('/api/v1/auth/profile', [
+            'remove_profile_image' => true,
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('user.profile_image_url', null)
+            ->assertJsonPath('user.profile_image_path', null);
+
+        Storage::disk('public')->assertMissing($path);
+        $this->assertNull($user->fresh()?->profile_image_path);
+    }
+
+    /**
+     * @return array{Region, Province, City}
+     */
+    private function createLocationHierarchy(
+        string $regionName = 'Region One',
+        string $provinceName = 'Province One',
+        string $cityName = 'City One'
+    ): array {
+        $region = Region::query()->create([
+            'name' => $regionName,
+        ]);
+
+        $province = Province::query()->create([
+            'region_id' => $region->id,
+            'name' => $provinceName,
+        ]);
+
+        $city = City::query()->create([
+            'region_id' => $region->id,
+            'province_id' => $province->id,
+            'name' => $cityName,
+        ]);
+
+        return [$region, $province, $city];
+    }
+}

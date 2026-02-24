@@ -1,0 +1,133 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Auth\MustVerifyEmail;
+use Illuminate\Contracts\Auth\MustVerifyEmail as MustVerifyEmailContract;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Notifications\Notifiable;
+use Laravel\Sanctum\HasApiTokens;
+use Spatie\Permission\Traits\HasRoles;
+
+class User extends Authenticatable implements MustVerifyEmailContract
+{
+    use HasApiTokens, HasFactory, HasRoles, MustVerifyEmail, Notifiable;
+
+    protected string $guard_name = 'sanctum';
+
+    /**
+     * @var list<string>
+     */
+    protected $fillable = [
+        'name',
+        'first_name',
+        'last_name',
+        'gender',
+        'username',
+        'profile_image_path',
+        'email',
+        'password',
+    ];
+
+    /**
+     * @var list<string>
+     */
+    protected $hidden = [
+        'password',
+        'remember_token',
+    ];
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'email_verified_at' => 'datetime',
+            'password' => 'hashed',
+        ];
+    }
+
+    public function address(): HasOne
+    {
+        return $this->hasOne(UserAddress::class, 'user_id');
+    }
+
+    public function tournamentRequests(): HasMany
+    {
+        return $this->hasMany(TournamentRequest::class, 'requester_user_id');
+    }
+
+    public function organizedTournaments(): HasMany
+    {
+        return $this->hasMany(Tournament::class, 'organizer_user_id');
+    }
+
+    public function organizerGrant(): HasOne
+    {
+        return $this->hasOne(OrganizerGrant::class);
+    }
+
+    public function tournamentPlayers(): HasMany
+    {
+        return $this->hasMany(TournamentPlayer::class);
+    }
+
+    public function tournamentCheckIns(): HasMany
+    {
+        return $this->hasMany(TournamentPlayer::class, 'checked_in_by');
+    }
+
+    public function battlesAsUser(): HasMany
+    {
+        return $this->hasMany(Battle::class, 'user_id');
+    }
+
+    public function battlesAsChallenger(): HasMany
+    {
+        return $this->hasMany(Battle::class, 'challenger_id');
+    }
+
+    public function wonBattles(): HasMany
+    {
+        return $this->hasMany(Battle::class, 'winner_user_id');
+    }
+
+    public function lostBattles(): HasMany
+    {
+        return $this->hasMany(Battle::class, 'loser_user_id');
+    }
+
+    public function reportedIncidents(): HasMany
+    {
+        return $this->hasMany(IncidentReport::class, 'reporter_user_id');
+    }
+
+    public function incidentsAgainst(): HasMany
+    {
+        return $this->hasMany(IncidentReport::class, 'reported_user_id');
+    }
+
+    public function resolvedIncidents(): HasMany
+    {
+        return $this->hasMany(IncidentReport::class, 'resolved_by_user_id');
+    }
+
+    public function incidentComments(): HasMany
+    {
+        return $this->hasMany(IncidentReportComment::class, 'author_user_id');
+    }
+
+    public function rankingScores(): HasMany
+    {
+        return $this->hasMany(RankingScore::class);
+    }
+
+    public function rankingHistoryEntries(): HasMany
+    {
+        return $this->hasMany(RankingHistory::class);
+    }
+}

@@ -1,0 +1,317 @@
+<?php
+
+namespace Tests\Feature\Api\V1;
+
+use App\Models\OrganizerGrant;
+use App\Models\Tournament;
+use App\Models\TournamentCategory;
+use App\Models\TournamentFormat;
+use App\Models\TournamentType;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Laravel\Sanctum\Sanctum;
+use Spatie\Permission\Models\Role;
+use Tests\TestCase;
+
+class TournamentApiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_can_list_tournaments_with_filters_and_search(): void
+    {
+        $organizer = User::factory()->create();
+        $category = TournamentCategory::query()->create(['name' => 'Open', 'status' => 'active']);
+        $type = TournamentType::query()->create(['name' => 'Official']);
+        $format = TournamentFormat::query()->create(['name' => 'Swiss']);
+
+        Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'category_id' => $category->id,
+            'type_id' => $type->id,
+            'format_id' => $format->id,
+            'title' => 'Alpha Cup',
+            'summary' => 'First event',
+            'status' => 'ongoing',
+        ]);
+
+        Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'category_id' => $category->id,
+            'type_id' => $type->id,
+            'format_id' => $format->id,
+            'title' => 'Beta Cup',
+            'summary' => 'Second event',
+            'status' => 'draft',
+        ]);
+
+        $response = $this->getJson('/api/v1/tournaments?status=ongoing&search=Alpha');
+
+        $response->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.title', 'Alpha Cup')
+            ->assertJsonPath('data.0.status', 'ongoing');
+    }
+
+    public function test_can_show_tournament_details(): void
+    {
+        $organizer = User::factory()->create();
+        $category = TournamentCategory::query()->create(['name' => 'Open', 'status' => 'active']);
+        $type = TournamentType::query()->create(['name' => 'Official']);
+        $format = TournamentFormat::query()->create(['name' => 'Swiss']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'category_id' => $category->id,
+            'type_id' => $type->id,
+            'format_id' => $format->id,
+            'title' => 'Showcase Cup',
+            'status' => 'draft',
+        ]);
+
+        $response = $this->getJson("/api/v1/tournaments/{$tournament->id}");
+
+        $response->assertOk()
+            ->assertJsonPath('data.id', $tournament->id)
+            ->assertJsonPath('data.organizer_user.id', $organizer->id)
+            ->assertJsonPath('data.category.id', $category->id)
+            ->assertJsonPath('data.type.id', $type->id)
+            ->assertJsonPath('data.format.id', $format->id);
+    }
+
+    public function test_guest_cannot_create_tournament(): void
+    {
+        $response = $this->postJson('/api/v1/tournaments', [
+            'title' => 'No Auth Cup',
+        ]);
+
+        $response->assertUnauthorized();
+    }
+
+    public function test_organizer_can_create_tournament(): void
+    {
+        $user = $this->createActiveOrganizer();
+        Sanctum::actingAs($user);
+
+        $category = TournamentCategory::query()->create(['name' => 'Open', 'status' => 'active']);
+        $type = TournamentType::query()->create(['name' => 'Official']);
+        $format = TournamentFormat::query()->create(['name' => 'Swiss']);
+
+        $response = $this->postJson('/api/v1/tournaments', [
+            'category_id' => $category->id,
+            'type_id' => $type->id,
+            'format_id' => $format->id,
+            'title' => 'Create Cup',
+            'summary' => 'Created via API',
+            'status' => 'registration_open',
+            'max_players' => 16,
+            'has_placement_matches' => true,
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.title', 'Create Cup')
+            ->assertJsonPath('data.organizer_user.id', $user->id);
+
+        $this->assertDatabaseHas('tournaments', [
+            'title' => 'Create Cup',
+            'organizer_user_id' => $user->id,
+            'status' => 'registration_open',
+        ]);
+    }
+
+    public function test_authenticated_user_can_update_and_delete_tournament(): void
+    {
+        $user = $this->createActiveOrganizer();
+        Sanctum::actingAs($user);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $user->id,
+            'title' => 'Mutable Cup',
+            'status' => 'draft',
+        ]);
+
+        $updateResponse = $this->patchJson("/api/v1/tournaments/{$tournament->id}", [
+            'title' => 'Mutable Cup Updated',
+            'status' => 'ongoing',
+        ]);
+
+        $updateResponse->assertOk()
+            ->assertJsonPath('data.title', 'Mutable Cup Updated')
+            ->assertJsonPath('data.status', 'ongoing');
+
+        $this->assertDatabaseHas('tournaments', [
+            'id' => $tournament->id,
+            'title' => 'Mutable Cup Updated',
+            'status' => 'ongoing',
+        ]);
+
+        $deleteResponse = $this->deleteJson("/api/v1/tournaments/{$tournament->id}");
+        $deleteResponse->assertNoContent();
+
+        $this->assertDatabaseMissing('tournaments', [
+            'id' => $tournament->id,
+        ]);
+    }
+
+    public function test_tournament_validation_and_resource_shape_are_stable(): void
+    {
+        $organizer = $this->createActiveOrganizer();
+        Sanctum::actingAs($organizer);
+
+        $invalid = $this->postJson('/api/v1/tournaments', [
+            'title' => 'Invalid Cup',
+            'status' => 'not_a_real_status',
+        ]);
+
+        $invalid->assertUnprocessable()
+            ->assertJsonValidationErrors(['status']);
+
+        $created = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Shape Cup',
+            'status' => 'draft',
+        ]);
+
+        $show = $this->getJson("/api/v1/tournaments/{$created->id}");
+        $show->assertOk()
+            ->assertJsonStructure([
+                'data' => [
+                    'id',
+                    'organizer_user_id',
+                    'title',
+                    'status',
+                    'players_count',
+                    'organizer_user',
+                    'created_at',
+                    'updated_at',
+                ],
+            ]);
+    }
+
+    public function test_player_admin_and_moderator_cannot_create_tournaments(): void
+    {
+        $category = TournamentCategory::query()->create(['name' => 'Open', 'status' => 'active']);
+        $type = TournamentType::query()->create(['name' => 'Official']);
+        $format = TournamentFormat::query()->create(['name' => 'Swiss']);
+
+        Role::findOrCreate('player', 'sanctum');
+        Role::findOrCreate('admin', 'sanctum');
+        Role::findOrCreate('moderator', 'sanctum');
+
+        $payload = [
+            'category_id' => $category->id,
+            'type_id' => $type->id,
+            'format_id' => $format->id,
+            'title' => 'Restricted Create Cup',
+        ];
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        Sanctum::actingAs($player);
+        $this->postJson('/api/v1/tournaments', $payload)->assertForbidden();
+
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+        Sanctum::actingAs($admin);
+        $this->postJson('/api/v1/tournaments', $payload)->assertForbidden();
+
+        $moderator = User::factory()->create();
+        $moderator->assignRole('moderator');
+        Sanctum::actingAs($moderator);
+        $this->postJson('/api/v1/tournaments', $payload)->assertForbidden();
+    }
+
+    public function test_organizer_with_expired_lifecycle_cannot_create_tournament(): void
+    {
+        $user = $this->createActiveOrganizer(now()->subDay()->toDateString());
+        Sanctum::actingAs($user);
+        $category = TournamentCategory::query()->create(['name' => 'Open', 'status' => 'active']);
+        $type = TournamentType::query()->create(['name' => 'Official']);
+        $format = TournamentFormat::query()->create(['name' => 'Swiss']);
+
+        $this->postJson('/api/v1/tournaments', [
+            'category_id' => $category->id,
+            'type_id' => $type->id,
+            'format_id' => $format->id,
+            'title' => 'Expired Organizer Cup',
+        ])->assertForbidden();
+    }
+
+    public function test_tournament_creation_resets_organizer_lifecycle_to_365_days(): void
+    {
+        $user = $this->createActiveOrganizer(now()->addDays(30)->toDateString());
+        Sanctum::actingAs($user);
+        $category = TournamentCategory::query()->create(['name' => 'Open', 'status' => 'active']);
+        $type = TournamentType::query()->create(['name' => 'Official']);
+        $format = TournamentFormat::query()->create(['name' => 'Swiss']);
+
+        $this->postJson('/api/v1/tournaments', [
+            'category_id' => $category->id,
+            'type_id' => $type->id,
+            'format_id' => $format->id,
+            'title' => 'Renewal Cup',
+        ])->assertCreated();
+
+        $this->assertDatabaseHas('organizer_grants', [
+            'user_id' => $user->id,
+            'status' => 'active',
+        ]);
+
+        $grant = OrganizerGrant::query()->where('user_id', $user->id)->first();
+        $this->assertSame(now()->addDays(365)->toDateString(), $grant?->valid_until?->toDateString());
+    }
+
+    public function test_can_show_tournament_by_custom_slug(): void
+    {
+        $organizer = User::factory()->create();
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Slug Cup',
+            'slug' => 'slug-cup',
+            'status' => 'draft',
+        ]);
+
+        $response = $this->getJson('/api/v1/tournaments/slug-cup');
+
+        $response->assertOk()
+            ->assertJsonPath('data.id', $tournament->id)
+            ->assertJsonPath('data.slug', 'slug-cup');
+    }
+
+    public function test_duplicate_tournament_slug_is_rejected_on_create(): void
+    {
+        $user = $this->createActiveOrganizer();
+        Sanctum::actingAs($user);
+        $category = TournamentCategory::query()->create(['name' => 'Open', 'status' => 'active']);
+        $type = TournamentType::query()->create(['name' => 'Official']);
+        $format = TournamentFormat::query()->create(['name' => 'Swiss']);
+
+        $payload = [
+            'category_id' => $category->id,
+            'type_id' => $type->id,
+            'format_id' => $format->id,
+            'title' => 'Slugged Cup',
+            'slug' => 'slugged-cup',
+        ];
+
+        $this->postJson('/api/v1/tournaments', $payload)->assertCreated();
+        $this->postJson('/api/v1/tournaments', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['slug']);
+    }
+
+    private function createActiveOrganizer(?string $validUntil = null): User
+    {
+        Role::findOrCreate('organizer', 'sanctum');
+        $user = User::factory()->create();
+        $user->assignRole('organizer');
+
+        OrganizerGrant::query()->create([
+            'user_id' => $user->id,
+            'status' => 'active',
+            'valid_until' => $validUntil ?? now()->addDays(365)->toDateString(),
+            'last_renewed_at' => now(),
+        ]);
+
+        return $user;
+    }
+}

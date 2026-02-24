@@ -1,0 +1,41 @@
+<?php
+
+namespace App\Http\Resources\Api\V1;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class RankingScoreResource extends JsonResource
+{
+    /**
+     * @return array<string, mixed>
+     */
+    public function toArray(Request $request): array
+    {
+        return [
+            'id' => $this->id,
+            'leaderboard_id' => $this->leaderboard_id,
+            'user_id' => $this->user_id,
+            'points' => $this->points,
+            'wins' => $this->wins,
+            'losses' => $this->losses,
+            'draws' => $this->draws,
+            'matches_played' => $this->matches_played,
+            'rank_position' => $this->rank_position,
+            'last_activity_at' => $this->last_activity_at,
+            'user' => $this->whenLoaded('user', function (): ?array {
+                if (! $this->user) {
+                    return null;
+                }
+
+                return [
+                    'id' => $this->user->id,
+                    'name' => $this->user->name,
+                    'username' => $this->user->username,
+                ];
+            }),
+            'created_at' => $this->created_at,
+            'updated_at' => $this->updated_at,
+        ];
+    }
+}

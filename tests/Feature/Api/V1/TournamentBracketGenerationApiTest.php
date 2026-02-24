@@ -1,0 +1,376 @@
+<?php
+
+namespace Tests\Feature\Api\V1;
+
+use App\Models\Tournament;
+use App\Models\TournamentDoubleStageSetting;
+use App\Models\TournamentFormat;
+use App\Models\TournamentMatch;
+use App\Models\TournamentPlayer;
+use App\Models\TournamentRound;
+use App\Models\TournamentType;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+class TournamentBracketGenerationApiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_swiss_generation_blocks_when_latest_round_is_incomplete(): void
+    {
+        $organizer = User::factory()->create();
+        $userA = User::factory()->create();
+        $userB = User::factory()->create();
+
+        $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'format_id' => $swiss->id,
+            'title' => 'Swiss Gate Cup',
+            'status' => 'ongoing',
+        ]);
+
+        $playerA = $this->createPlayer($tournament, $userA, groupNumber: 1, finalRank: 1);
+        $playerB = $this->createPlayer($tournament, $userB, groupNumber: 1, finalRank: 2);
+
+        $round1 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 1,
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+        ]);
+
+        TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $round1->id,
+            'participant1_id' => $playerA->id,
+            'participant2_id' => $playerB->id,
+            'status' => 'pending',
+        ]);
+
+        Sanctum::actingAs($organizer);
+
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/swiss/generate-next-round")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['round']);
+    }
+
+    public function test_swiss_generation_blocks_when_only_rematches_are_possible(): void
+    {
+        $organizer = User::factory()->create();
+        $users = User::factory()->count(4)->create();
+
+        $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'format_id' => $swiss->id,
+            'title' => 'Swiss Rematch Lock Cup',
+            'status' => 'ongoing',
+        ]);
+
+        $players = collect($users)->values()->map(
+            fn (User $user, int $index): TournamentPlayer => $this->createPlayer(
+                tournament: $tournament,
+                user: $user,
+                groupNumber: 1,
+                finalRank: $index + 1
+            )
+        );
+
+        $round1 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 1,
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+        ]);
+
+        $round2 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 2,
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+        ]);
+
+        $round3 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 3,
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+        ]);
+
+        $a = (int) $players[0]->id;
+        $b = (int) $players[1]->id;
+        $c = (int) $players[2]->id;
+        $d = (int) $players[3]->id;
+
+        $this->createCompletedSwissMatch($tournament, $round1, $a, $b);
+        $this->createCompletedSwissMatch($tournament, $round1, $c, $d);
+        $this->createCompletedSwissMatch($tournament, $round2, $a, $c);
+        $this->createCompletedSwissMatch($tournament, $round2, $b, $d);
+        $this->createCompletedSwissMatch($tournament, $round3, $a, $d);
+        $this->createCompletedSwissMatch($tournament, $round3, $b, $c);
+
+        Sanctum::actingAs($organizer);
+
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/swiss/generate-next-round")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['pairing']);
+    }
+
+    public function test_swiss_generation_creates_next_round_without_duplicate_pairings(): void
+    {
+        $organizer = User::factory()->create();
+        $users = User::factory()->count(4)->create();
+
+        $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'format_id' => $swiss->id,
+            'title' => 'Swiss Progression Cup',
+            'status' => 'ongoing',
+        ]);
+
+        $players = collect($users)->values()->map(
+            fn (User $user, int $index): TournamentPlayer => $this->createPlayer(
+                tournament: $tournament,
+                user: $user,
+                groupNumber: 1,
+                finalRank: $index + 1,
+                score: 10 - $index,
+                wins: 3 - $index
+            )
+        );
+
+        $round1 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 1,
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+        ]);
+
+        $this->createCompletedSwissMatch(
+            $tournament,
+            $round1,
+            (int) $players[0]->id,
+            (int) $players[1]->id
+        );
+        $this->createCompletedSwissMatch(
+            $tournament,
+            $round1,
+            (int) $players[2]->id,
+            (int) $players[3]->id
+        );
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/swiss/generate-next-round");
+
+        $response->assertCreated()
+            ->assertJsonPath('data.round.round_number', 2)
+            ->assertJsonPath('data.round.bracket_type', 'swiss')
+            ->assertJsonPath('data.meta.pairings_count', 2);
+
+        $existingPairs = [
+            $this->pairKey((int) $players[0]->id, (int) $players[1]->id),
+            $this->pairKey((int) $players[2]->id, (int) $players[3]->id),
+        ];
+
+        $newRound = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('round_number', 2)
+            ->firstOrFail();
+
+        $newMatches = TournamentMatch::query()
+            ->where('round_id', $newRound->id)
+            ->whereNotNull('participant1_id')
+            ->whereNotNull('participant2_id')
+            ->orderBy('id')
+            ->get();
+
+        $this->assertCount(2, $newMatches);
+
+        foreach ($newMatches as $match) {
+            $pairKey = $this->pairKey((int) $match->participant1_id, (int) $match->participant2_id);
+            $this->assertFalse(in_array($pairKey, $existingPairs, true));
+        }
+    }
+
+    public function test_double_stage_finals_generation_blocks_while_group_stage_match_is_pending(): void
+    {
+        $organizer = User::factory()->create();
+        $userA = User::factory()->create();
+        $userB = User::factory()->create();
+
+        $single = TournamentFormat::query()->create(['name' => 'single_elimination']);
+        $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+        $doubleStage = TournamentType::query()->create(['name' => 'double_stage']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'type_id' => $doubleStage->id,
+            'format_id' => $single->id,
+            'title' => 'Double Stage Gate Cup',
+            'status' => 'ongoing',
+        ]);
+
+        TournamentDoubleStageSetting::query()->create([
+            'tournament_id' => $tournament->id,
+            'group_size' => 4,
+            'advance_per_group' => 1,
+            'group_stage_format_id' => $swiss->id,
+        ]);
+
+        $playerA = $this->createPlayer($tournament, $userA, groupNumber: 1, finalRank: 1);
+        $playerB = $this->createPlayer($tournament, $userB, groupNumber: 1, finalRank: 2);
+
+        $groupRound = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 1,
+            'group_name' => 'Group 1',
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => 1,
+        ]);
+
+        TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $groupRound->id,
+            'participant1_id' => $playerA->id,
+            'participant2_id' => $playerB->id,
+            'status' => 'pending',
+        ]);
+
+        Sanctum::actingAs($organizer);
+
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/double-stage/generate-finals")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['group_stage']);
+    }
+
+    public function test_double_stage_finals_generation_creates_finals_after_group_completion(): void
+    {
+        $organizer = User::factory()->create();
+        $users = User::factory()->count(4)->create();
+
+        $single = TournamentFormat::query()->create(['name' => 'single_elimination']);
+        $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+        $doubleStage = TournamentType::query()->create(['name' => 'double_stage']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'type_id' => $doubleStage->id,
+            'format_id' => $single->id,
+            'title' => 'Double Stage Finals Cup',
+            'status' => 'ongoing',
+        ]);
+
+        TournamentDoubleStageSetting::query()->create([
+            'tournament_id' => $tournament->id,
+            'group_size' => 4,
+            'advance_per_group' => 1,
+            'group_stage_format_id' => $swiss->id,
+        ]);
+
+        $group1Rank1 = $this->createPlayer($tournament, $users[0], groupNumber: 1, finalRank: 1, score: 9, wins: 3);
+        $group1Rank2 = $this->createPlayer($tournament, $users[1], groupNumber: 1, finalRank: 2, score: 6, wins: 2);
+        $group2Rank1 = $this->createPlayer($tournament, $users[2], groupNumber: 2, finalRank: 1, score: 8, wins: 3);
+        $group2Rank2 = $this->createPlayer($tournament, $users[3], groupNumber: 2, finalRank: 2, score: 5, wins: 1);
+
+        $groupRound1 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 1,
+            'group_name' => 'Group 1',
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => 1,
+        ]);
+
+        $groupRound2 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 1,
+            'group_name' => 'Group 2',
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => 2,
+        ]);
+
+        $this->createCompletedSwissMatch($tournament, $groupRound1, (int) $group1Rank1->id, (int) $group1Rank2->id);
+        $this->createCompletedSwissMatch($tournament, $groupRound2, (int) $group2Rank1->id, (int) $group2Rank2->id);
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/double-stage/generate-finals");
+
+        $response->assertCreated()
+            ->assertJsonPath('data.round.bracket_type', 'single_elimination')
+            ->assertJsonPath('data.round.round_number', 2)
+            ->assertJsonPath('data.meta.finals_bracket_type', 'single_elimination')
+            ->assertJsonPath('data.meta.finalists_count', 2)
+            ->assertJsonPath('data.meta.pairings_count', 1);
+
+        $response->assertJsonCount(1, 'data.matches');
+
+        $finalMatch = TournamentMatch::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereHas('round', function ($query): void {
+                $query->whereNull('group_number')
+                    ->where('bracket_type', 'single_elimination');
+            })
+            ->firstOrFail();
+
+        $participantIds = [(int) $finalMatch->participant1_id, (int) $finalMatch->participant2_id];
+        sort($participantIds);
+
+        $expected = [(int) $group1Rank1->id, (int) $group2Rank1->id];
+        sort($expected);
+
+        $this->assertSame($expected, $participantIds);
+    }
+
+    private function createPlayer(
+        Tournament $tournament,
+        User $user,
+        int $groupNumber,
+        int $finalRank,
+        ?float $score = null,
+        int $wins = 0
+    ): TournamentPlayer {
+        return TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $user->id,
+            'status' => 'active',
+            'group_number' => $groupNumber,
+            'final_rank' => $finalRank,
+            'score' => $score,
+            'wins' => $wins,
+        ]);
+    }
+
+    private function createCompletedSwissMatch(
+        Tournament $tournament,
+        TournamentRound $round,
+        int $participant1Id,
+        int $participant2Id
+    ): TournamentMatch {
+        return TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $round->id,
+            'participant1_id' => $participant1Id,
+            'participant2_id' => $participant2Id,
+            'winner_player_id' => $participant1Id,
+            'result' => 'p1',
+            'status' => 'completed',
+            'finished_at' => now(),
+        ]);
+    }
+
+    private function pairKey(int $a, int $b): string
+    {
+        return $a < $b ? "{$a}:{$b}" : "{$b}:{$a}";
+    }
+}

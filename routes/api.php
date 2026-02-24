@@ -1,0 +1,123 @@
+<?php
+
+use App\Http\Controllers\Api\V1\AuthController;
+use App\Http\Controllers\Api\V1\BattleController;
+use App\Http\Controllers\Api\V1\TournamentController;
+use App\Http\Controllers\Api\V1\IncidentReportController;
+use App\Http\Controllers\Api\V1\LocationController;
+use App\Http\Controllers\Api\V1\NotificationController;
+use App\Http\Controllers\Api\V1\RankingController;
+use App\Http\Controllers\Api\V1\TournamentBracketGenerationController;
+use App\Http\Controllers\Api\V1\TournamentMatchController;
+use App\Http\Controllers\Api\V1\TournamentPlayerController;
+use App\Http\Controllers\Api\V1\TournamentRegistrationController;
+use App\Http\Controllers\Api\V1\TournamentRequestController;
+use App\Http\Controllers\Api\V1\TournamentRoundController;
+use App\Http\Controllers\Api\V1\TournamentStationController;
+use App\Http\Controllers\Api\V1\TournamentStandingsController;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
+
+Route::prefix('v1')->group(function (): void {
+    Route::post('/auth/register', [AuthController::class, 'register'])
+        ->middleware('throttle:auth-register');
+    Route::post('/auth/login', [AuthController::class, 'login'])
+        ->middleware('throttle:auth-login');
+    Route::post('/auth/resend-verification', [AuthController::class, 'resendVerification'])
+        ->middleware('throttle:auth-resend-verification');
+    Route::get('/auth/email/verify/{id}/{hash}', [AuthController::class, 'verifyEmail'])
+        ->middleware(['signed', 'throttle:6,1'])
+        ->name('verification.verify');
+
+    Route::get('/rankings/types', [RankingController::class, 'types']);
+    Route::get('/rankings/boards', [RankingController::class, 'boards']);
+    Route::get('/rankings/boards/{board}', [RankingController::class, 'showBoard']);
+    Route::get('/rankings/boards/{board}/scores', [RankingController::class, 'scores']);
+    Route::get('/rankings/boards/{board}/history', [RankingController::class, 'history']);
+
+    Route::get('/locations/regions', [LocationController::class, 'regions']);
+    Route::get('/locations/regions/{region}/provinces', [LocationController::class, 'provinces']);
+    Route::get('/locations/provinces/{province}/cities', [LocationController::class, 'cities']);
+
+    Route::get('/tournaments', [TournamentController::class, 'index']);
+    Route::get('/tournaments/{tournament}', [TournamentController::class, 'show']);
+    Route::get('/tournaments/{tournament}/rounds', [TournamentRoundController::class, 'index']);
+    Route::get('/tournaments/{tournament}/rounds/{round}', [TournamentRoundController::class, 'show']);
+    Route::get('/tournaments/{tournament}/registrations', [TournamentRegistrationController::class, 'show']);
+    Route::get('/tournaments/{tournament}/stations', [TournamentStationController::class, 'index']);
+    Route::get('/tournaments/{tournament}/stations/{station}', [TournamentStationController::class, 'show']);
+    Route::get('/tournaments/{tournament}/matches', [TournamentMatchController::class, 'index']);
+    Route::get('/tournaments/{tournament}/matches/{match}', [TournamentMatchController::class, 'show']);
+    Route::get('/tournaments/{tournament}/players', [TournamentPlayerController::class, 'index']);
+    Route::get('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'show']);
+    Route::get('/tournaments/{tournament}/standings', [TournamentStandingsController::class, 'show']);
+
+    Route::middleware(['auth:sanctum', 'verified'])->group(function (): void {
+        Route::get('/incidents/reports', [IncidentReportController::class, 'index']);
+        Route::get('/incidents/reports/{report}', [IncidentReportController::class, 'show']);
+        Route::get('/incidents/reports/{report}/comments', [IncidentReportController::class, 'comments']);
+        Route::post('/incidents/reports/{report}/appeal', [IncidentReportController::class, 'appeal']);
+        Route::post('/incidents/reports/{report}/admit', [IncidentReportController::class, 'admit']);
+        Route::patch('/incidents/reports/{report}/decision', [IncidentReportController::class, 'decision']);
+
+        Route::get('/notifications', [NotificationController::class, 'index']);
+        Route::get('/notifications/unread-count', [NotificationController::class, 'unreadCount']);
+        Route::patch('/notifications/{notification}/read', [NotificationController::class, 'markRead']);
+        Route::patch('/notifications/read-all', [NotificationController::class, 'markAllRead']);
+
+        Route::post('/auth/logout', [AuthController::class, 'logout']);
+        Route::get('/auth/profile', [AuthController::class, 'profile']);
+        Route::patch('/auth/profile', [AuthController::class, 'updateProfile']);
+        Route::post('/auth/profile', [AuthController::class, 'updateProfile']);
+
+        Route::get('/organizer-requests', [TournamentRequestController::class, 'index']);
+        Route::post('/organizer-requests', [TournamentRequestController::class, 'store']);
+        Route::patch('/organizer-requests/{tournamentRequest}', [TournamentRequestController::class, 'review']);
+        Route::delete('/organizer-requests/{tournamentRequest}', [TournamentRequestController::class, 'cancel']);
+
+        Route::get('/duels/invite', [BattleController::class, 'invite']);
+        Route::post('/duels/challenges', [BattleController::class, 'store']);
+        Route::get('/duels/current', [BattleController::class, 'current']);
+        Route::get('/duels/history', [BattleController::class, 'history']);
+        Route::post('/duels/{battle}/accept', [BattleController::class, 'accept']);
+        Route::post('/duels/{battle}/start', [BattleController::class, 'start']);
+        Route::post('/duels/{battle}/decline', [BattleController::class, 'decline']);
+        Route::post('/duels/{battle}/cancel', [BattleController::class, 'cancel']);
+        Route::post('/duels/{battle}/end', [BattleController::class, 'end']);
+        Route::post('/duels/{battle}/report', [BattleController::class, 'report']);
+        Route::post('/duels/{battle}/result', [BattleController::class, 'result']);
+
+        Route::post('/tournaments', [TournamentController::class, 'store']);
+        Route::put('/tournaments/{tournament}', [TournamentController::class, 'update']);
+        Route::patch('/tournaments/{tournament}', [TournamentController::class, 'update']);
+        Route::delete('/tournaments/{tournament}', [TournamentController::class, 'destroy']);
+        Route::match(
+            ['put', 'patch'],
+            '/tournaments/{tournament}/registrations',
+            [TournamentRegistrationController::class, 'upsert']
+        );
+        Route::post('/tournaments/{tournament}/players', [TournamentPlayerController::class, 'store']);
+        Route::put('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'update']);
+        Route::patch('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'update']);
+        Route::delete('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'destroy']);
+        Route::post('/tournaments/{tournament}/stations', [TournamentStationController::class, 'store']);
+        Route::put('/tournaments/{tournament}/stations/{station}', [TournamentStationController::class, 'update']);
+        Route::patch('/tournaments/{tournament}/stations/{station}', [TournamentStationController::class, 'update']);
+        Route::delete('/tournaments/{tournament}/stations/{station}', [TournamentStationController::class, 'destroy']);
+        Route::put('/tournaments/{tournament}/matches/{match}', [TournamentMatchController::class, 'update']);
+        Route::patch('/tournaments/{tournament}/matches/{match}', [TournamentMatchController::class, 'update']);
+        Route::post('/tournaments/{tournament}/matches/{match}/report-result', [TournamentMatchController::class, 'reportResult']);
+        Route::post(
+            '/tournaments/{tournament}/bracket/swiss/generate-next-round',
+            [TournamentBracketGenerationController::class, 'generateSwissNextRound']
+        );
+        Route::post(
+            '/tournaments/{tournament}/bracket/double-stage/generate-finals',
+            [TournamentBracketGenerationController::class, 'generateDoubleStageFinals']
+        );
+    });
+});
+
+Route::middleware(['auth:sanctum', 'verified'])->get('/user', function (Request $request) {
+    return $request->user();
+});

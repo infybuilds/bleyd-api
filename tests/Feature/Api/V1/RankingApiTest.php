@@ -1,0 +1,196 @@
+<?php
+
+namespace Tests\Feature\Api\V1;
+
+use App\Models\RankingBoard;
+use App\Models\RankingHistory;
+use App\Models\RankingScore;
+use App\Models\RankingType;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\TestCase;
+
+class RankingApiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_can_list_ranking_types_and_boards_with_filters(): void
+    {
+        $activeType = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        $inactiveType = RankingType::query()->create([
+            'code' => 'tournament_ranking',
+            'name' => 'Tournament Ranking',
+            'source_domain' => 'tournament',
+            'is_active' => false,
+        ]);
+
+        $activeBoard = RankingBoard::query()->create([
+            'ruleset_id' => $activeType->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        RankingBoard::query()->create([
+            'ruleset_id' => $inactiveType->id,
+            'scope_level' => 'global',
+            'is_active' => false,
+        ]);
+
+        $this->getJson('/api/v1/rankings/types?is_active=1')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $activeType->id);
+
+        $this->getJson("/api/v1/rankings/boards?ruleset_id={$activeType->id}&is_active=1")
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $activeBoard->id)
+            ->assertJsonPath('data.0.ruleset.id', $activeType->id);
+    }
+
+    public function test_can_show_ranking_board_scores_and_history(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        $userA = User::factory()->create();
+        $userB = User::factory()->create();
+
+        RankingScore::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $userA->id,
+            'points' => 120.5,
+            'wins' => 12,
+            'losses' => 1,
+            'draws' => 0,
+            'matches_played' => 13,
+            'rank_position' => 1,
+        ]);
+
+        RankingScore::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $userB->id,
+            'points' => 75.25,
+            'wins' => 7,
+            'losses' => 4,
+            'draws' => 1,
+            'matches_played' => 12,
+            'rank_position' => 2,
+        ]);
+
+        RankingHistory::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $userA->id,
+            'source_type' => 'manual_adjustment',
+            'source_id' => 1001,
+            'points_delta' => 20.5,
+            'occurred_at' => now()->subHour(),
+            'note' => 'Bootstrap adjustment',
+        ]);
+
+        RankingHistory::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $userB->id,
+            'source_type' => 'battle',
+            'source_id' => 1002,
+            'points_delta' => 5,
+            'occurred_at' => now(),
+            'note' => 'Battle result',
+        ]);
+
+        $this->getJson("/api/v1/rankings/boards/{$board->id}")
+            ->assertOk()
+            ->assertJsonPath('data.id', $board->id)
+            ->assertJsonPath('data.ruleset.id', $type->id);
+
+        $this->getJson("/api/v1/rankings/boards/{$board->id}/scores?sort_by=points&sort_dir=desc")
+            ->assertOk()
+            ->assertJsonPath('data.0.user_id', $userA->id)
+            ->assertJsonPath('data.0.rank_position', 1);
+
+        $this->getJson("/api/v1/rankings/boards/{$board->id}/history?source_type=manual_adjustment")
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.source_type', 'manual_adjustment');
+    }
+
+    public function test_ranking_cursor_pagination_and_shape_are_stable(): void
+    {
+        RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        RankingType::query()->create([
+            'code' => 'tournament_ranking',
+            'name' => 'Tournament Ranking',
+            'source_domain' => 'tournament',
+            'is_active' => true,
+        ]);
+
+        $first = $this->getJson('/api/v1/rankings/types?per_page=1');
+        $first->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonStructure([
+                'data' => [[
+                    'id',
+                    'code',
+                    'name',
+                    'source_domain',
+                    'is_active',
+                    'created_at',
+                    'updated_at',
+                ]],
+            ]);
+
+        $payload = $first->json();
+        $nextUrl = $payload['next_page_url'] ?? ($payload['links']['next'] ?? null);
+        $this->assertNotNull($nextUrl);
+
+        $second = $this->getJson($nextUrl);
+        $second->assertOk()
+            ->assertJsonCount(1, 'data');
+    }
+
+    public function test_ranking_validation_errors_are_enforced(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        $this->getJson('/api/v1/rankings/types?source_domain=invalid_domain')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['source_domain']);
+
+        $this->getJson("/api/v1/rankings/boards/{$board->id}/scores?sort_by=invalid_field")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['sort_by']);
+    }
+}

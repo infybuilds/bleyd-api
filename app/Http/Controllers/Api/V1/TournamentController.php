@@ -1,0 +1,176 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\StoreTournamentRequest;
+use App\Http\Requests\Api\V1\UpdateTournamentRequest;
+use App\Http\Resources\Api\V1\TournamentResource;
+use App\Models\OrganizerGrant;
+use App\Models\Tournament;
+use App\Models\User;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
+
+class TournamentController extends Controller
+{
+    public function index(Request $request): AnonymousResourceCollection
+    {
+        $query = Tournament::query()
+            ->with(['organizerUser', 'category', 'type', 'format'])
+            ->withCount('players');
+
+        if ($status = $request->string('status')->toString()) {
+            $query->where('status', $status);
+        }
+
+        if ($organizerId = $request->integer('organizer_user_id')) {
+            $query->where('organizer_user_id', $organizerId);
+        }
+
+        if ($categoryId = $request->integer('category_id')) {
+            $query->where('category_id', $categoryId);
+        }
+
+        if ($typeId = $request->integer('type_id')) {
+            $query->where('type_id', $typeId);
+        }
+
+        if ($formatId = $request->integer('format_id')) {
+            $query->where('format_id', $formatId);
+        }
+
+        if ($search = trim($request->string('search')->toString())) {
+            $query->where(function ($builder) use ($search): void {
+                $builder->where('title', 'like', "%{$search}%")
+                    ->orWhere('summary', 'like', "%{$search}%");
+            });
+        }
+
+        $allowedSortBy = ['created_at', 'starts_at', 'title'];
+        $sortBy = in_array($request->string('sort_by')->toString(), $allowedSortBy, true)
+            ? $request->string('sort_by')->toString()
+            : 'created_at';
+
+        $sortDir = $request->string('sort_dir')->lower()->toString() === 'asc' ? 'asc' : 'desc';
+
+        $perPage = (int) $request->integer('per_page', 15);
+        $perPage = max(1, min($perPage, 100));
+
+        $tournaments = $query->orderBy($sortBy, $sortDir)->paginate($perPage)->appends($request->query());
+
+        return TournamentResource::collection($tournaments);
+    }
+
+    public function store(StoreTournamentRequest $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_if(! $user, Response::HTTP_UNAUTHORIZED);
+        $this->ensureCanCreateTournament($user);
+
+        $payload = $request->validated();
+        $payload['organizer_user_id'] = (int) $user->id;
+
+        /** @var Tournament $tournament */
+        $tournament = DB::transaction(function () use ($payload, $user): Tournament {
+            $created = Tournament::query()->create($payload);
+            $this->renewOrganizerGrant($user);
+
+            return $created;
+        });
+        $tournament->load(['organizerUser', 'category', 'type', 'format']);
+        $tournament->loadCount('players');
+
+        return (new TournamentResource($tournament))
+            ->response()
+            ->setStatusCode(Response::HTTP_CREATED);
+    }
+
+    public function show(Tournament $tournament): TournamentResource
+    {
+        $tournament->load(['organizerUser', 'category', 'type', 'format']);
+        $tournament->loadCount('players');
+
+        return new TournamentResource($tournament);
+    }
+
+    public function update(UpdateTournamentRequest $request, Tournament $tournament): TournamentResource
+    {
+        $this->ensureOrganizerOwner($request, $tournament);
+
+        $tournament->fill($request->validated());
+        $tournament->save();
+
+        $tournament->load(['organizerUser', 'category', 'type', 'format']);
+        $tournament->loadCount('players');
+
+        return new TournamentResource($tournament);
+    }
+
+    public function destroy(Request $request, Tournament $tournament): Response
+    {
+        $user = $request->user();
+        abort_if(! $user, Response::HTTP_UNAUTHORIZED);
+        $this->ensureCanCreateTournament($user);
+        abort_if((int) $user->id !== (int) $tournament->organizer_user_id, Response::HTTP_FORBIDDEN);
+
+        $tournament->delete();
+
+        return response()->noContent();
+    }
+
+    private function ensureCanCreateTournament(User $user): void
+    {
+        if ($user->hasAnyRole(['admin', 'moderator'])) {
+            abort(Response::HTTP_FORBIDDEN, 'This role cannot create tournaments.');
+        }
+
+        abort_if(! $user->hasRole('organizer'), Response::HTTP_FORBIDDEN, 'Only organizers can create tournaments.');
+        $this->ensureActiveOrganizerGrant($user);
+    }
+
+    private function ensureOrganizerOwner(Request $request, Tournament $tournament): void
+    {
+        $user = $request->user();
+        abort_if(! $user, Response::HTTP_UNAUTHORIZED);
+
+        $this->ensureCanCreateTournament($user);
+        abort_if((int) $user->id !== (int) $tournament->organizer_user_id, Response::HTTP_FORBIDDEN);
+    }
+
+    private function ensureActiveOrganizerGrant(User $user): void
+    {
+        $grant = $user->organizerGrant()->first();
+        $today = now()->startOfDay();
+
+        if (
+            ! $grant
+            || $grant->status !== 'active'
+            || ! $grant->valid_until
+            || $grant->valid_until->lt($today)
+        ) {
+            abort(Response::HTTP_FORBIDDEN, 'Organizer status is inactive or expired. Please re-apply as organizer.');
+        }
+    }
+
+    private function renewOrganizerGrant(User $user): void
+    {
+        /** @var OrganizerGrant|null $grant */
+        $grant = OrganizerGrant::query()
+            ->where('user_id', (int) $user->id)
+            ->lockForUpdate()
+            ->first();
+
+        if (! $grant) {
+            abort(Response::HTTP_FORBIDDEN, 'Organizer status is inactive or expired. Please re-apply as organizer.');
+        }
+
+        $grant->status = 'active';
+        $grant->valid_until = now()->addDays(365)->toDateString();
+        $grant->last_renewed_at = now();
+        $grant->save();
+    }
+}

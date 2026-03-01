@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   deploy:
+    environment: master
     runs-on: ubuntu-latest
     steps:
       - name: Deploy over SSH
@@ -19,7 +20,8 @@ jobs:
         with:
           host: ${{ secrets.HOSTINGER_SSH_HOST }}
           username: ${{ secrets.HOSTINGER_SSH_USERNAME }}
-          password: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
+          key: ${{ secrets.HOSTINGER_SSH_PRIVATE_KEY }}
+          passphrase: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
           port: ${{ secrets.HOSTINGER_SSH_PORT || 22 }}
           script_stop: true
           script: |

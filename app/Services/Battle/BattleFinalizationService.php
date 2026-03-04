@@ -84,6 +84,7 @@ class BattleFinalizationService
 
             $lockedBattle->status = 'game_over';
             $lockedBattle->ended_at = $occurredAt;
+            $lockedBattle->result_conflict_count = 0;
             $lockedBattle->save();
 
             return $lockedBattle;

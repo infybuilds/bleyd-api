@@ -3,82 +3,96 @@
 namespace App\Services\Battle;
 
 use App\Models\User;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Carbon;
 
 class BattleInviteTokenService
 {
+    private const CODE_LENGTH = 6;
+
+    private const MAX_ISSUE_ATTEMPTS = 20;
+
     public function issueFor(User $user): string
     {
-        $payload = [
-            'uid' => (int) $user->id,
-            'date' => Carbon::now()->toDateString(),
-        ];
+        $date = Carbon::now()->toDateString();
+        $ttl = max(60, Carbon::now()->diffInSeconds(Carbon::now()->endOfDay(), false));
+        $userKey = $this->userKey((int) $user->id, $date);
 
-        $json = json_encode($payload, JSON_THROW_ON_ERROR);
-        $encoded = $this->base64UrlEncode($json);
-        $signature = hash_hmac('sha256', $encoded, $this->secret());
+        $existingCode = Cache::get($userKey);
+        if (is_string($existingCode) && $existingCode !== '') {
+            $existingUserId = Cache::get($this->codeKey($existingCode, $date));
+            if ((int) $existingUserId === (int) $user->id) {
+                return $existingCode;
+            }
+        }
 
-        return "{$encoded}.{$signature}";
+        for ($attempt = 0; $attempt < self::MAX_ISSUE_ATTEMPTS; $attempt++) {
+            $code = $this->generateCode();
+            $codeKey = $this->codeKey($code, $date);
+            $added = Cache::add($codeKey, (int) $user->id, $ttl);
+            if (! $added) {
+                continue;
+            }
+
+            Cache::put($userKey, $code, $ttl);
+
+            return $code;
+        }
+
+        throw new \RuntimeException('Unable to issue duel invite code.');
     }
 
     public function resolve(string $token): ?User
     {
-        $token = trim($token);
-        if ($token === '' || ! str_contains($token, '.')) {
+        $code = $this->normalizeCode($token);
+        if ($code === null) {
             return null;
         }
 
-        [$encoded, $signature] = explode('.', $token, 2);
-        if ($encoded === '' || $signature === '') {
-            return null;
-        }
-
-        $expected = hash_hmac('sha256', $encoded, $this->secret());
-        if (! hash_equals($expected, $signature)) {
-            return null;
-        }
-
-        $decoded = $this->base64UrlDecode($encoded);
-        if ($decoded === null) {
-            return null;
-        }
-
-        try {
-            /** @var array{uid?:mixed,date?:mixed} $payload */
-            $payload = json_decode($decoded, true, 512, JSON_THROW_ON_ERROR);
-        } catch (\JsonException) {
-            return null;
-        }
-
-        $date = isset($payload['date']) ? (string) $payload['date'] : '';
-        $userId = isset($payload['uid']) ? (int) $payload['uid'] : 0;
-
-        if ($userId <= 0 || $date !== Carbon::now()->toDateString()) {
+        $date = Carbon::now()->toDateString();
+        $userId = (int) Cache::get($this->codeKey($code, $date), 0);
+        if ($userId <= 0) {
             return null;
         }
 
         return User::query()->find($userId);
     }
 
-    private function secret(): string
+    private function normalizeCode(string $raw): ?string
     {
-        return (string) config('app.key', 'bleyd-battle-invite-key');
-    }
-
-    private function base64UrlEncode(string $value): string
-    {
-        return rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
-    }
-
-    private function base64UrlDecode(string $value): ?string
-    {
-        $remainder = strlen($value) % 4;
-        if ($remainder > 0) {
-            $value .= str_repeat('=', 4 - $remainder);
+        $trimmed = strtoupper(trim($raw));
+        if ($trimmed === '') {
+            return null;
         }
 
-        $decoded = base64_decode(strtr($value, '-_', '+/'), true);
+        $compact = preg_replace('/[^A-Z0-9]/', '', $trimmed) ?? '';
+        if (strlen($compact) !== self::CODE_LENGTH) {
+            return null;
+        }
 
-        return $decoded === false ? null : $decoded;
+        return substr($compact, 0, 3).'-'.substr($compact, 3, 3);
+    }
+
+    private function generateCode(): string
+    {
+        $characters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+        $maxIndex = strlen($characters) - 1;
+        $raw = '';
+
+        for ($index = 0; $index < self::CODE_LENGTH; $index++) {
+            $raw .= $characters[random_int(0, $maxIndex)];
+        }
+
+        return substr($raw, 0, 3).'-'.substr($raw, 3, 3);
+    }
+
+    private function codeKey(string $code, string $date): string
+    {
+        return "battle:duel-invite:code:{$date}:{$code}";
+    }
+
+    private function userKey(int $userId, string $date): string
+    {
+        return "battle:duel-invite:user:{$date}:{$userId}";
     }
 }

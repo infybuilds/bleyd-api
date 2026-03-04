@@ -10,6 +10,7 @@ use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use InvalidArgumentException;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -26,6 +27,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        $this->validateRuntimeConfiguration();
+
         VerifyEmail::toMailUsing(function (object $notifiable, string $url): MailMessage {
             return (new MailMessage)
                 ->subject('Verify your Bleyd account')
@@ -64,5 +67,49 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute((int) config('auth.rate_limits.resend_verification_per_minute', 6))
                 ->by((string) $request->ip().'|'.$identifier);
         });
+
+        RateLimiter::for('duel-current', function (Request $request): Limit {
+            $userId = (int) ($request->user()?->id ?? 0);
+
+            return Limit::perMinute((int) config('duel.current_per_minute', 30))
+                ->by((string) $request->ip().'|'.$userId);
+        });
+    }
+
+    private function validateRuntimeConfiguration(): void
+    {
+        $cacheStores = (array) config('cache.stores', []);
+        $cacheStore = trim((string) config('cache.default', ''));
+
+        if ($cacheStore === '') {
+            throw new InvalidArgumentException(
+                'CACHE_STORE is empty. Set CACHE_STORE to one of: '.implode(', ', array_keys($cacheStores)).'.'
+            );
+        }
+
+        if (! array_key_exists($cacheStore, $cacheStores)) {
+            throw new InvalidArgumentException(
+                "CACHE_STORE [{$cacheStore}] is not defined. Available stores: ".implode(', ', array_keys($cacheStores)).'.'
+            );
+        }
+
+        $queueConnection = trim((string) config('queue.default', ''));
+        $queueConnections = (array) config('queue.connections', []);
+        if ($queueConnection !== '' && ! array_key_exists($queueConnection, $queueConnections)) {
+            throw new InvalidArgumentException(
+                "QUEUE_CONNECTION [{$queueConnection}] is not defined. Available connections: ".implode(', ', array_keys($queueConnections)).'.'
+            );
+        }
+
+        $sessionDriver = trim((string) config('session.driver', ''));
+        $sessionStore = config('session.store');
+        if ($sessionDriver === 'cache') {
+            $resolvedSessionStore = trim((string) ($sessionStore ?: $cacheStore));
+            if ($resolvedSessionStore === '' || ! array_key_exists($resolvedSessionStore, $cacheStores)) {
+                throw new InvalidArgumentException(
+                    "SESSION_DRIVER=cache requires a valid cache store. Current session store: [{$resolvedSessionStore}]."
+                );
+            }
+        }
     }
 }

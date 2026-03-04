@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\V1\AuthController;
+use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\BattleController;
 use App\Http\Controllers\Api\V1\TournamentController;
 use App\Http\Controllers\Api\V1\IncidentReportController;
@@ -70,14 +71,20 @@ Route::prefix('v1')->group(function (): void {
         Route::patch('/auth/profile', [AuthController::class, 'updateProfile']);
         Route::post('/auth/profile', [AuthController::class, 'updateProfile']);
 
-        Route::get('/organizer-requests', [TournamentRequestController::class, 'index']);
         Route::post('/organizer-requests', [TournamentRequestController::class, 'store']);
-        Route::patch('/organizer-requests/{tournamentRequest}', [TournamentRequestController::class, 'review']);
         Route::delete('/organizer-requests/{tournamentRequest}', [TournamentRequestController::class, 'cancel']);
+
+        Route::middleware(['role:admin,sanctum'])->group(function (): void {
+            Route::get('/admin/overview', [AdminDashboardController::class, 'overview']);
+            Route::get('/organizer-requests', [TournamentRequestController::class, 'index']);
+            Route::patch('/organizer-requests/{tournamentRequest}', [TournamentRequestController::class, 'review']);
+        });
 
         Route::get('/duels/invite', [BattleController::class, 'invite']);
         Route::post('/duels/challenges', [BattleController::class, 'store']);
-        Route::get('/duels/current', [BattleController::class, 'current']);
+        Route::get('/duels/current', [BattleController::class, 'current'])
+            ->middleware('throttle:duel-current');
+        Route::get('/duels/stream', [BattleController::class, 'stream']);
         Route::get('/duels/history', [BattleController::class, 'history']);
         Route::post('/duels/{battle}/accept', [BattleController::class, 'accept']);
         Route::post('/duels/{battle}/start', [BattleController::class, 'start']);

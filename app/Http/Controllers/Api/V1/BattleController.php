@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Events\Incident\IncidentReportSubmitted;
+use App\Events\DuelStateUpdated;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\IndexDuelHistoryRequest;
 use App\Http\Requests\Api\V1\ReportBattleIncidentRequest;
@@ -19,12 +20,22 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
 
 class BattleController extends Controller
 {
     private const CANCEL_GRACE_SECONDS = 150;
+    private const PENDING_CHALLENGE_TTL_SECONDS = 600;
+    private const UNRESOLVED_FINALIZING_TTL_SECONDS = 1800;
+    private const RESULT_CONFLICT_THRESHOLD = 3;
+    private const DUEL_CURRENT_CACHE_TTL_SECONDS = 15;
+    private const DUEL_STREAM_VERSION_TTL_SECONDS = 21600;
+    private const DUEL_STREAM_DURATION_SECONDS = 55;
+    private const DUEL_STREAM_HEARTBEAT_SECONDS = 20;
 
     public function __construct(
         private readonly BattleInviteTokenService $inviteTokens,
@@ -66,6 +77,9 @@ class BattleController extends Controller
             ]);
         }
 
+        $this->expireStalePendingBattlesForUsers([(int) $challenger->id, (int) $target->id]);
+        $this->expireStaleUnresolvedFinalizingBattlesForUsers([(int) $challenger->id, (int) $target->id]);
+
         $existingBattle = Battle::query()
             ->whereIn('status', ['pending', 'ready', 'ongoing', 'finalizing'])
             ->where(function ($query) use ($challenger, $target): void {
@@ -88,6 +102,7 @@ class BattleController extends Controller
             'status' => 'pending',
             'mode' => $this->resolveDuelMode($request),
         ]);
+        $this->refreshDuelRealtimeStateForUsers([(int) $target->id, (int) $challenger->id]);
 
         $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
 
@@ -101,23 +116,77 @@ class BattleController extends Controller
         $user = $request->user();
         abort_if(! $user, Response::HTTP_UNAUTHORIZED);
         $this->ensureUserCanBattle($user);
+        $this->expireStalePendingBattlesForUsers([(int) $user->id]);
+        $this->expireStaleUnresolvedFinalizingBattlesForUsers([(int) $user->id]);
 
-        $battle = Battle::query()
-            ->whereIn('status', ['pending', 'ready', 'ongoing', 'finalizing'])
-            ->where(function ($query) use ($user): void {
-                $query->where('user_id', $user->id)
-                    ->orWhere('challenger_id', $user->id);
-            })
-            ->latest('id')
-            ->first();
+        return response()->json([
+            'data' => $this->resolveCurrentBattlePayload($user),
+        ]);
+    }
 
-        if (! $battle) {
-            return response()->json(['data' => null]);
+    public function stream(Request $request): StreamedResponse
+    {
+        $user = $request->user();
+        abort_if(! $user, Response::HTTP_UNAUTHORIZED);
+        $this->ensureUserCanBattle($user);
+
+        if ($this->isSingleWorkerCliServer()) {
+            abort(
+                Response::HTTP_CONFLICT,
+                'Duel stream is unavailable on single-worker php artisan serve. Use polling fallback or start with PHP_CLI_SERVER_WORKERS>=2.'
+            );
         }
 
-        $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
+        $userId = (int) $user->id;
+        $lastEventId = max(0, (int) $request->header('Last-Event-ID', '0'));
 
-        return response()->json(['data' => (new BattleResource($battle))->toArray($request)]);
+        return response()->stream(function () use ($user, $userId, $lastEventId): void {
+            ignore_user_abort(true);
+            set_time_limit(0);
+
+            $streamStartedAt = now();
+            $lastHeartbeatAt = now();
+            $sentVersion = $lastEventId;
+            $initialVersion = max($sentVersion, $this->readDuelStreamVersion($userId));
+
+            $this->emitDuelSseEvent(
+                event: 'duel.state',
+                id: $initialVersion,
+                payload: $this->buildDuelStreamPayload($user)
+            );
+
+            while (! connection_aborted()) {
+                if (now()->diffInSeconds($streamStartedAt) >= $this->duelStreamDurationSeconds()) {
+                    break;
+                }
+
+                $currentVersion = $this->readDuelStreamVersion($userId);
+                if ($currentVersion > $sentVersion) {
+                    $sentVersion = $currentVersion;
+                    $this->emitDuelSseEvent(
+                        event: 'duel.state',
+                        id: $sentVersion,
+                        payload: $this->buildDuelStreamPayload($user)
+                    );
+                    $lastHeartbeatAt = now();
+                    usleep(250000);
+                    continue;
+                }
+
+                if (now()->diffInSeconds($lastHeartbeatAt) >= self::DUEL_STREAM_HEARTBEAT_SECONDS) {
+                    echo ": heartbeat\n\n";
+                    $this->flushSseBuffer();
+                    $lastHeartbeatAt = now();
+                }
+
+                usleep(1000000);
+            }
+        }, Response::HTTP_OK, [
+            'Content-Type' => 'text/event-stream',
+            'Cache-Control' => 'no-cache, no-transform',
+            'Connection' => 'keep-alive',
+            'X-Accel-Buffering' => 'no',
+        ]);
     }
 
     public function history(IndexDuelHistoryRequest $request): AnonymousResourceCollection
@@ -176,7 +245,9 @@ class BattleController extends Controller
 
         $battle->status = 'ready';
         $battle->started_at = null;
+        $battle->result_conflict_count = 0;
         $battle->save();
+        $this->refreshDuelRealtimeStateForBattle($battle);
         $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
 
         return new BattleResource($battle);
@@ -188,6 +259,13 @@ class BattleController extends Controller
         abort_if(! $user, Response::HTTP_UNAUTHORIZED);
         $this->ensureUserCanBattle($user);
         $this->ensureUserIsBattleParticipant($battle, $user);
+
+        if (
+            $battle->status === 'ready'
+            && (int) $battle->challenger_id !== (int) $user->id
+        ) {
+            abort(Response::HTTP_FORBIDDEN, 'Only the host can start the duel.');
+        }
 
         if ($battle->status === 'ongoing') {
             $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
@@ -203,7 +281,9 @@ class BattleController extends Controller
 
         $battle->status = 'ongoing';
         $battle->started_at = now();
+        $battle->result_conflict_count = 0;
         $battle->save();
+        $this->refreshDuelRealtimeStateForBattle($battle);
         $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
 
         return new BattleResource($battle);
@@ -225,6 +305,7 @@ class BattleController extends Controller
 
         $battle->status = 'declined';
         $battle->save();
+        $this->refreshDuelRealtimeStateForBattle($battle);
         $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
 
         return new BattleResource($battle);
@@ -261,11 +342,36 @@ class BattleController extends Controller
                 $battle->loser_user_id = null;
                 $battle->winner_validated = false;
                 $battle->challenger_validated = false;
-                $battle->status = 'ongoing';
+                $battle->result_conflict_count = (int) $battle->result_conflict_count + 1;
+                $attemptsLeft = max(0, self::RESULT_CONFLICT_THRESHOLD - (int) $battle->result_conflict_count);
+
+                if ($attemptsLeft === 0) {
+                    $battle->status = 'invalid';
+                    $battle->ended_at = now();
+                    $battle->save();
+                    $this->refreshDuelRealtimeStateForBattle($battle);
+
+                    throw ValidationException::withMessages([
+                        'result' => ['This duel has been voided.'],
+                        'attempts_left' => ['0'],
+                        'result_conflict_count' => [(string) $battle->result_conflict_count],
+                        'can_report_opponent' => ['0'],
+                    ]);
+                }
+
+                $battle->status = 'finalizing';
                 $battle->save();
+                $this->refreshDuelRealtimeStateForBattle($battle);
 
                 throw ValidationException::withMessages([
-                    'result' => ['Conflicting result submitted. Duel result was reset. Submit again to finalize.'],
+                    'result' => [sprintf(
+                        'You both chose %s. Attempts left: %d.',
+                        strtoupper((string) $request->validated('result')),
+                        $attemptsLeft
+                    )],
+                    'attempts_left' => [(string) $attemptsLeft],
+                    'result_conflict_count' => [(string) $battle->result_conflict_count],
+                    'can_report_opponent' => ['0'],
                 ]);
             }
         } else {
@@ -277,8 +383,10 @@ class BattleController extends Controller
         $battle->{$actorValidatedColumn} = true;
         $battle->status = 'finalizing';
         $battle->save();
+        $this->refreshDuelRealtimeStateForBattle($battle);
 
         $battle = $this->finalizer->finalize($battle);
+        $this->refreshDuelRealtimeStateForBattle($battle);
         $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
 
         return new BattleResource($battle);
@@ -290,6 +398,9 @@ class BattleController extends Controller
         abort_if(! $user, Response::HTTP_UNAUTHORIZED);
         $this->ensureUserCanBattle($user);
         $this->ensureUserIsBattleParticipant($battle, $user);
+        $isHost = (int) $battle->challenger_id === (int) $user->id;
+        $forceEnd = filter_var($request->input('force_end', false), FILTER_VALIDATE_BOOLEAN);
+        $voidOnClose = filter_var($request->input('void_on_close', false), FILTER_VALIDATE_BOOLEAN);
 
         if ($battle->status === 'cancelled') {
             $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
@@ -297,21 +408,110 @@ class BattleController extends Controller
             return new BattleResource($battle);
         }
 
+        if ($battle->status === 'pending') {
+            abort_if(
+                ! $isHost,
+                Response::HTTP_FORBIDDEN,
+                'Only the host can cancel a pending duel invite.'
+            );
+
+            $battle->status = 'cancelled';
+            $battle->winner_user_id = null;
+            $battle->loser_user_id = null;
+            $battle->winner_validated = false;
+            $battle->challenger_validated = false;
+            $battle->result_conflict_count = 0;
+            $battle->started_at = null;
+            $battle->ended_at = now();
+            $battle->save();
+            $this->refreshDuelRealtimeStateForBattle($battle);
+            $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
+
+            return new BattleResource($battle);
+        }
+
+        if ($battle->status === 'ready') {
+            $battle->status = 'cancelled';
+            $battle->winner_user_id = null;
+            $battle->loser_user_id = null;
+            $battle->winner_validated = false;
+            $battle->challenger_validated = false;
+            $battle->result_conflict_count = 0;
+            $battle->started_at = null;
+            $battle->ended_at = now();
+            $battle->save();
+            $this->refreshDuelRealtimeStateForBattle($battle);
+            $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
+
+            return new BattleResource($battle);
+        }
+
+        if ($battle->status === 'finalizing') {
+            $hasLoggedResult = $battle->winner_user_id
+                || $battle->loser_user_id
+                || $battle->winner_validated
+                || $battle->challenger_validated;
+
+            if ($hasLoggedResult) {
+                throw ValidationException::withMessages([
+                    'status' => ['This duel already has logged results. Complete result confirmation instead.'],
+                ]);
+            }
+
+            $battle->status = 'invalid';
+            $battle->winner_user_id = null;
+            $battle->loser_user_id = null;
+            $battle->winner_validated = false;
+            $battle->challenger_validated = false;
+            $battle->result_conflict_count = 0;
+            $battle->ended_at = now();
+            $battle->save();
+            $this->refreshDuelRealtimeStateForBattle($battle);
+            $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
+
+            return new BattleResource($battle);
+        }
+
         if ($battle->status !== 'ongoing') {
             throw ValidationException::withMessages([
-                'status' => ['Only ongoing duels can be cancelled.'],
+                'status' => ['Only pending, ready, or ongoing duels can be cancelled.'],
             ]);
         }
 
-        $this->ensureBattleIsInCancelWindow($battle);
+        if ($voidOnClose) {
+            $battle->status = 'invalid';
+            $battle->winner_user_id = null;
+            $battle->loser_user_id = null;
+            $battle->winner_validated = false;
+            $battle->challenger_validated = false;
+            $battle->result_conflict_count = 0;
+            $battle->ended_at = now();
+            $battle->save();
+            $this->refreshDuelRealtimeStateForBattle($battle);
+            $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
+
+            return new BattleResource($battle);
+        }
+
+        if ($forceEnd) {
+            abort_if(
+                ! $isHost,
+                Response::HTTP_FORBIDDEN,
+                'Only the host can end the battle.'
+            );
+        } else {
+            $this->ensureBattleIsInCancelWindow($battle);
+        }
 
         $battle->status = 'cancelled';
         $battle->winner_user_id = null;
         $battle->loser_user_id = null;
         $battle->winner_validated = false;
         $battle->challenger_validated = false;
+        $battle->result_conflict_count = 0;
         $battle->ended_at = now();
         $battle->save();
+        $this->refreshDuelRealtimeStateForBattle($battle);
         $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
 
         return new BattleResource($battle);
@@ -323,6 +523,7 @@ class BattleController extends Controller
         abort_if(! $user, Response::HTTP_UNAUTHORIZED);
         $this->ensureUserCanBattle($user);
         $this->ensureUserIsBattleParticipant($battle, $user);
+        $isHost = (int) $battle->challenger_id === (int) $user->id;
 
         if (
             $battle->status === 'finalizing'
@@ -340,6 +541,8 @@ class BattleController extends Controller
             ]);
         }
 
+        abort_if(! $isHost, Response::HTTP_FORBIDDEN, 'Only the host can end the battle.');
+
         $this->ensureBattleIsBeyondCancelWindow($battle);
 
         $battle->status = 'finalizing';
@@ -347,7 +550,9 @@ class BattleController extends Controller
         $battle->loser_user_id = null;
         $battle->winner_validated = false;
         $battle->challenger_validated = false;
+        $battle->result_conflict_count = 0;
         $battle->save();
+        $this->refreshDuelRealtimeStateForBattle($battle);
         $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
 
         return new BattleResource($battle);
@@ -366,9 +571,26 @@ class BattleController extends Controller
             return new BattleResource($battle);
         }
 
-        if ($battle->status !== 'finalizing') {
+        $isReportableStatus = $battle->status === 'finalizing'
+            || (
+                $battle->status === 'invalid'
+                && (int) $battle->result_conflict_count >= self::RESULT_CONFLICT_THRESHOLD
+            );
+
+        if (! $isReportableStatus) {
             throw ValidationException::withMessages([
-                'status' => ['Only ended duels in finalizing state can be reported.'],
+                'status' => ['Only ended duels in finalizing/voided state can be reported.'],
+            ]);
+        }
+
+        if ((int) $battle->result_conflict_count < self::RESULT_CONFLICT_THRESHOLD) {
+            throw ValidationException::withMessages([
+                'status' => [
+                    sprintf(
+                        'Report becomes available after %d conflicting result attempts.',
+                        self::RESULT_CONFLICT_THRESHOLD
+                    ),
+                ],
             ]);
         }
 
@@ -396,8 +618,10 @@ class BattleController extends Controller
         $battle->loser_user_id = null;
         $battle->winner_validated = false;
         $battle->challenger_validated = false;
+        $battle->result_conflict_count = 0;
         $battle->ended_at = now();
         $battle->save();
+        $this->refreshDuelRealtimeStateForBattle($battle);
         $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
 
         return new BattleResource($battle);
@@ -490,6 +714,119 @@ class BattleController extends Controller
         return $code;
     }
 
+    /**
+     * @param array<int, int> $userIds
+     */
+    private function expireStalePendingBattlesForUsers(array $userIds): void
+    {
+        $expirySeconds = $this->pendingChallengeExpirySeconds();
+        if ($expirySeconds <= 0) {
+            return;
+        }
+
+        $uniqueUserIds = array_values(array_unique(array_filter($userIds, fn ($userId) => (int) $userId > 0)));
+        if ($uniqueUserIds === []) {
+            return;
+        }
+
+        $cutoff = now()->subSeconds($expirySeconds);
+        $staleBattles = Battle::query()
+            ->select(['id', 'user_id', 'challenger_id'])
+            ->where('status', 'pending')
+            ->where('created_at', '<', $cutoff)
+            ->where(function ($query) use ($uniqueUserIds): void {
+                $query->whereIn('user_id', $uniqueUserIds)
+                    ->orWhereIn('challenger_id', $uniqueUserIds);
+            })
+            ->get();
+
+        if ($staleBattles->isEmpty()) {
+            return;
+        }
+
+        $staleIds = $staleBattles->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $affectedUserIds = $staleBattles->flatMap(function (Battle $battle): array {
+            return [(int) $battle->user_id, (int) $battle->challenger_id];
+        })->unique()->values()->all();
+
+        Battle::query()
+            ->whereIn('id', $staleIds)
+            ->update([
+                'status' => 'invalid',
+                'ended_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        $this->refreshDuelRealtimeStateForUsers($affectedUserIds);
+    }
+
+    private function pendingChallengeExpirySeconds(): int
+    {
+        return max(0, (int) config('duel.pending_challenge_ttl_seconds', self::PENDING_CHALLENGE_TTL_SECONDS));
+    }
+
+    /**
+     * @param array<int, int> $userIds
+     */
+    private function expireStaleUnresolvedFinalizingBattlesForUsers(array $userIds): void
+    {
+        $expirySeconds = $this->unresolvedFinalizingExpirySeconds();
+        if ($expirySeconds <= 0) {
+            return;
+        }
+
+        $uniqueUserIds = array_values(array_unique(array_filter($userIds, fn ($userId) => (int) $userId > 0)));
+        if ($uniqueUserIds === []) {
+            return;
+        }
+
+        $cutoff = now()->subSeconds($expirySeconds);
+        $staleBattles = Battle::query()
+            ->select(['id', 'user_id', 'challenger_id'])
+            ->where('status', 'finalizing')
+            ->whereNull('winner_user_id')
+            ->whereNull('loser_user_id')
+            ->where('winner_validated', false)
+            ->where('challenger_validated', false)
+            ->where(function ($query): void {
+                $query->whereNull('result_conflict_count')
+                    ->orWhere('result_conflict_count', 0);
+            })
+            ->where('updated_at', '<', $cutoff)
+            ->where(function ($query) use ($uniqueUserIds): void {
+                $query->whereIn('user_id', $uniqueUserIds)
+                    ->orWhereIn('challenger_id', $uniqueUserIds);
+            })
+            ->get();
+
+        if ($staleBattles->isEmpty()) {
+            return;
+        }
+
+        $staleIds = $staleBattles->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $affectedUserIds = $staleBattles->flatMap(function (Battle $battle): array {
+            return [(int) $battle->user_id, (int) $battle->challenger_id];
+        })->unique()->values()->all();
+
+        Battle::query()
+            ->whereIn('id', $staleIds)
+            ->update([
+                'status' => 'invalid',
+                'ended_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        $this->refreshDuelRealtimeStateForUsers($affectedUserIds);
+    }
+
+    private function unresolvedFinalizingExpirySeconds(): int
+    {
+        return max(
+            0,
+            (int) config('duel.unresolved_finalizing_ttl_seconds', self::UNRESOLVED_FINALIZING_TTL_SECONDS)
+        );
+    }
+
     private function ensureBattleIsInCancelWindow(Battle $battle): void
     {
         $this->ensureBattleHasStarted($battle);
@@ -521,5 +858,191 @@ class BattleController extends Controller
                 'status' => ['Battle has not started yet.'],
             ]);
         }
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function resolveCurrentBattlePayload(User $user): ?array
+    {
+        $cacheKey = $this->duelCurrentCacheKey((int) $user->id);
+
+        try {
+            /** @var array<string, mixed>|null */
+            return Cache::remember(
+                $cacheKey,
+                now()->addSeconds(self::DUEL_CURRENT_CACHE_TTL_SECONDS),
+                function () use ($user): ?array {
+                    return $this->queryCurrentBattlePayload($user);
+                }
+            );
+        } catch (Throwable) {
+            // Fail open: duel endpoints should still work even if cache backend is unavailable.
+            return $this->queryCurrentBattlePayload($user);
+        }
+    }
+
+    private function refreshDuelRealtimeStateForBattle(Battle $battle): void
+    {
+        $this->refreshDuelRealtimeStateForUsers([
+            (int) $battle->user_id,
+            (int) $battle->challenger_id,
+        ]);
+    }
+
+    /**
+     * @param array<int, int> $userIds
+     */
+    private function refreshDuelRealtimeStateForUsers(array $userIds): void
+    {
+        $uniqueUserIds = array_values(array_unique(array_filter($userIds, fn ($userId) => (int) $userId > 0)));
+
+        foreach ($uniqueUserIds as $userId) {
+            try {
+                Cache::forget($this->duelCurrentCacheKey((int) $userId));
+                $versionKey = $this->duelStreamVersionKey((int) $userId);
+                $nextVersion = ((int) Cache::get($versionKey, 0)) + 1;
+                Cache::put($versionKey, $nextVersion, now()->addSeconds(self::DUEL_STREAM_VERSION_TTL_SECONDS));
+            } catch (Throwable) {
+                // Ignore cache invalidation failures when cache backend is down.
+            }
+
+            $this->broadcastDuelRealtimeStateForUser((int) $userId);
+        }
+    }
+
+    private function broadcastDuelRealtimeStateForUser(int $userId): void
+    {
+        try {
+            $user = User::query()->find($userId);
+            if (! $user) {
+                return;
+            }
+
+            $payload = $this->resolveCurrentBattlePayload($user);
+            event(new DuelStateUpdated($userId, $payload));
+        } catch (Throwable) {
+            // Do not fail duel actions if websocket broadcast fails.
+        }
+    }
+
+    private function readDuelStreamVersion(int $userId): int
+    {
+        try {
+            return (int) Cache::get($this->duelStreamVersionKey($userId), 0);
+        } catch (Throwable) {
+            return 0;
+        }
+    }
+
+    private function duelCurrentCacheKey(int $userId): string
+    {
+        return "duel:current:user:{$userId}";
+    }
+
+    private function duelStreamVersionKey(int $userId): string
+    {
+        return "duel:stream:version:user:{$userId}";
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildDuelStreamPayload(User $user): array
+    {
+        $battlePayload = $this->resolveCurrentBattlePayload($user);
+
+        return [
+            'duel_id' => $battlePayload['id'] ?? null,
+            'status' => $battlePayload['status'] ?? null,
+            'server_time' => now()->toIso8601String(),
+            'data' => $battlePayload,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function emitDuelSseEvent(string $event, int $id, array $payload): void
+    {
+        echo "id: {$id}\n";
+        echo "event: {$event}\n";
+        echo 'data: '.json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)."\n\n";
+
+        $this->flushSseBuffer();
+    }
+
+    private function flushSseBuffer(): void
+    {
+        while (ob_get_level() > 0) {
+            ob_end_flush();
+        }
+
+        flush();
+    }
+
+    private function duelStreamDurationSeconds(): int
+    {
+        if (app()->environment('testing')) {
+            return 1;
+        }
+
+        return self::DUEL_STREAM_DURATION_SECONDS;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function queryCurrentBattlePayload(User $user): ?array
+    {
+        $recentTerminalCutoff = now()->subMinutes(2);
+
+        $battle = Battle::query()
+            ->select('battles.*')
+            ->selectSub(function ($sub) use ($user): void {
+                $sub->from('ranking_history as rh')
+                    ->join('ranking_boards as rb', 'rb.id', '=', 'rh.leaderboard_id')
+                    ->join('ranking_types as rt', 'rt.id', '=', 'rb.ruleset_id')
+                    ->select('rh.points_delta')
+                    ->whereColumn('rh.source_id', 'battles.id')
+                    ->where('rh.source_type', 'battle')
+                    ->where('rh.user_id', (int) $user->id)
+                    ->where('rb.scope_level', 'global')
+                    ->where('rt.code', 'duel_ranking')
+                    ->limit(1);
+            }, 'actor_points_delta')
+            ->where(function ($query) use ($recentTerminalCutoff): void {
+                $query->whereIn('status', ['pending', 'ready', 'ongoing', 'finalizing'])
+                    ->orWhere(function ($terminalQuery) use ($recentTerminalCutoff): void {
+                        $terminalQuery
+                            ->whereIn('status', ['game_over', 'invalid'])
+                            ->where('updated_at', '>=', $recentTerminalCutoff);
+                    });
+            })
+            ->where(function ($query) use ($user): void {
+                $query->where('user_id', $user->id)
+                    ->orWhere('challenger_id', $user->id);
+            })
+            ->latest('id')
+            ->first();
+
+        if (! $battle) {
+            return null;
+        }
+
+        $battle->load(['user', 'challenger', 'winnerUser', 'loserUser']);
+
+        return (new BattleResource($battle))->resolve();
+    }
+
+    private function isSingleWorkerCliServer(): bool
+    {
+        if (PHP_SAPI !== 'cli-server') {
+            return false;
+        }
+
+        $workerCount = (int) (getenv('PHP_CLI_SERVER_WORKERS') ?: 1);
+
+        return $workerCount < 2;
     }
 }

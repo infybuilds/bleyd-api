@@ -4,7 +4,6 @@ namespace Tests\Feature\Api\V1;
 
 use App\Models\Battle;
 use App\Models\User;
-use App\Notifications\Incident\IncidentReportSubmittedNotification;
 use App\Services\Battle\BattleInviteTokenService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
@@ -32,6 +31,7 @@ class BattleApiTest extends TestCase
         $this->assertStringContainsString('duel_invite=', (string) $response->json('data.invite_url'));
 
         $token = $response->json('data.invite_token');
+        $this->assertMatchesRegularExpression('/^[A-Z0-9]{3}-[A-Z0-9]{3}$/', (string) $token);
         $resolvedUser = app(BattleInviteTokenService::class)->resolve($token);
 
         $this->assertNotNull($resolvedUser);
@@ -128,6 +128,121 @@ class BattleApiTest extends TestCase
             ->assertJsonValidationErrors(['duel']);
     }
 
+    public function test_stale_pending_challenge_is_auto_expired_and_does_not_block_new_challenge(): void
+    {
+        $challenger = User::factory()->create();
+        $target = User::factory()->create([
+            'username' => 'stale-target',
+        ]);
+        $other = User::factory()->create();
+
+        $staleBattle = Battle::query()->create([
+            'user_id' => $target->id,
+            'challenger_id' => $other->id,
+            'battle_code' => 'STALE001',
+            'status' => 'pending',
+            'mode' => 'instant',
+        ]);
+
+        $staleBattle->forceFill([
+            'created_at' => now()->subMinutes(30),
+            'updated_at' => now()->subMinutes(30),
+        ])->save();
+
+        Sanctum::actingAs($challenger);
+
+        $response = $this->postJson('/api/v1/duels/challenges', [
+            'username' => 'stale-target',
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.user_id', $target->id)
+            ->assertJsonPath('data.challenger_id', $challenger->id)
+            ->assertJsonPath('data.status', 'pending');
+
+        $this->assertDatabaseHas('battles', [
+            'id' => $staleBattle->id,
+            'status' => 'invalid',
+        ]);
+    }
+
+    public function test_stale_unresolved_finalizing_duel_is_auto_expired_and_does_not_block_new_challenge(): void
+    {
+        config(['duel.unresolved_finalizing_ttl_seconds' => 60]);
+
+        $challenger = User::factory()->create();
+        $target = User::factory()->create([
+            'username' => 'stale-finalizing-target',
+        ]);
+        $other = User::factory()->create();
+
+        $staleBattle = Battle::query()->create([
+            'user_id' => $target->id,
+            'challenger_id' => $other->id,
+            'battle_code' => 'FINALZ01',
+            'status' => 'finalizing',
+            'mode' => 'instant',
+            'winner_user_id' => null,
+            'loser_user_id' => null,
+            'winner_validated' => false,
+            'challenger_validated' => false,
+            'result_conflict_count' => 0,
+        ]);
+
+        Battle::query()
+            ->whereKey($staleBattle->id)
+            ->update(['updated_at' => now()->subMinutes(5)]);
+
+        Sanctum::actingAs($challenger);
+
+        $response = $this->postJson('/api/v1/duels/challenges', [
+            'username' => 'stale-finalizing-target',
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.user_id', $target->id)
+            ->assertJsonPath('data.challenger_id', $challenger->id)
+            ->assertJsonPath('data.status', 'pending');
+
+        $this->assertDatabaseHas('battles', [
+            'id' => $staleBattle->id,
+            'status' => 'invalid',
+        ]);
+    }
+
+    public function test_fresh_finalizing_duel_still_blocks_new_challenge(): void
+    {
+        config(['duel.unresolved_finalizing_ttl_seconds' => 600]);
+
+        $challenger = User::factory()->create();
+        $target = User::factory()->create([
+            'username' => 'fresh-finalizing-target',
+        ]);
+        $other = User::factory()->create();
+
+        Battle::query()->create([
+            'user_id' => $target->id,
+            'challenger_id' => $other->id,
+            'battle_code' => 'FINALZ02',
+            'status' => 'finalizing',
+            'mode' => 'instant',
+            'winner_user_id' => null,
+            'loser_user_id' => null,
+            'winner_validated' => false,
+            'challenger_validated' => false,
+            'result_conflict_count' => 0,
+        ]);
+
+        Sanctum::actingAs($challenger);
+
+        $response = $this->postJson('/api/v1/duels/challenges', [
+            'username' => 'fresh-finalizing-target',
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['duel']);
+    }
+
     public function test_battle_alias_routes_are_not_exposed(): void
     {
         $user = User::factory()->create();
@@ -135,6 +250,17 @@ class BattleApiTest extends TestCase
 
         $this->getJson('/api/v1/battles/invite')
             ->assertNotFound();
+    }
+
+    public function test_duel_challenge_endpoint_returns_json_401_when_unauthenticated(): void
+    {
+        $response = $this->post('/api/v1/duels/challenges', [
+            'username' => 'non-existent',
+        ]);
+
+        $response->assertStatus(401);
+        $this->assertStringContainsString('application/json', (string) $response->headers->get('Content-Type'));
+        $response->assertJsonPath('message', 'Unauthenticated.');
     }
 
     public function test_current_returns_latest_active_battle_for_authenticated_user(): void
@@ -165,6 +291,17 @@ class BattleApiTest extends TestCase
         $response->assertOk()
             ->assertJsonPath('data.id', $latestBattle->id)
             ->assertJsonPath('data.status', 'ongoing');
+    }
+
+    public function test_authenticated_user_can_open_duel_stream(): void
+    {
+        $user = User::factory()->create();
+        Sanctum::actingAs($user);
+
+        $response = $this->get('/api/v1/duels/stream');
+
+        $response->assertOk();
+        $response->assertHeader('Content-Type', 'text/event-stream; charset=UTF-8');
     }
 
     public function test_challenged_user_can_accept_pending_battle(): void
@@ -215,6 +352,19 @@ class BattleApiTest extends TestCase
             ->assertForbidden();
     }
 
+    public function test_only_host_can_start_ready_duel(): void
+    {
+        [$battle, $target] = $this->createPendingBattle();
+        Sanctum::actingAs($target);
+        $this->postJson("/api/v1/duels/{$battle->id}/accept")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'ready');
+
+        Sanctum::actingAs($target);
+        $this->postJson("/api/v1/duels/{$battle->id}/start")
+            ->assertForbidden();
+    }
+
     public function test_challenged_user_can_decline_pending_battle(): void
     {
         [$battle, $target] = $this->createPendingBattle();
@@ -230,6 +380,31 @@ class BattleApiTest extends TestCase
             'id' => $battle->id,
             'status' => 'declined',
         ]);
+    }
+
+    public function test_host_can_cancel_pending_battle_invite(): void
+    {
+        [$battle, , $challenger] = $this->createPendingBattle();
+
+        Sanctum::actingAs($challenger);
+        $response = $this->postJson("/api/v1/duels/{$battle->id}/cancel");
+
+        $response->assertOk()
+            ->assertJsonPath('data.status', 'cancelled');
+
+        $this->assertDatabaseHas('battles', [
+            'id' => $battle->id,
+            'status' => 'cancelled',
+        ]);
+    }
+
+    public function test_challenged_user_cannot_cancel_pending_battle_invite(): void
+    {
+        [$battle, $target] = $this->createPendingBattle();
+
+        Sanctum::actingAs($target);
+        $this->postJson("/api/v1/duels/{$battle->id}/cancel")
+            ->assertForbidden();
     }
 
     public function test_only_challenged_user_can_accept_or_decline(): void
@@ -259,6 +434,28 @@ class BattleApiTest extends TestCase
         $this->assertNotNull($battle?->ended_at);
     }
 
+    public function test_participant_can_cancel_ready_duel_before_start(): void
+    {
+        [$battle, $target] = $this->createPendingBattle();
+        Sanctum::actingAs($target);
+        $this->postJson("/api/v1/duels/{$battle->id}/accept")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'ready');
+
+        Sanctum::actingAs($target);
+        $response = $this->postJson("/api/v1/duels/{$battle->id}/cancel", [
+            'void_on_close' => true,
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.status', 'cancelled');
+
+        $this->assertDatabaseHas('battles', [
+            'id' => $battle->id,
+            'status' => 'cancelled',
+        ]);
+    }
+
     public function test_cannot_cancel_duel_after_grace_period(): void
     {
         [$battle, , $challenger] = $this->createOngoingBattle();
@@ -267,6 +464,45 @@ class BattleApiTest extends TestCase
         $this->postJson("/api/v1/duels/{$battle->id}/cancel")
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['status']);
+    }
+
+    public function test_participant_can_void_ongoing_duel_when_closing_modal(): void
+    {
+        [$battle, $target] = $this->createOngoingBattle();
+
+        Sanctum::actingAs($target);
+        $response = $this->postJson("/api/v1/duels/{$battle->id}/cancel", [
+            'void_on_close' => true,
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.status', 'invalid')
+            ->assertJsonPath('data.winner_user_id', null)
+            ->assertJsonPath('data.loser_user_id', null)
+            ->assertJsonPath('data.result_conflict_count', 0);
+    }
+
+    public function test_host_can_force_end_duel_after_grace_period_via_cancel_endpoint(): void
+    {
+        [$battle, , $challenger] = $this->createOngoingBattle();
+
+        Sanctum::actingAs($challenger);
+        $this->postJson("/api/v1/duels/{$battle->id}/cancel", [
+            'force_end' => true,
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'cancelled');
+    }
+
+    public function test_non_host_cannot_force_end_duel_via_cancel_endpoint(): void
+    {
+        [$battle, $target] = $this->createOngoingBattle();
+
+        Sanctum::actingAs($target);
+        $this->postJson("/api/v1/duels/{$battle->id}/cancel", [
+            'force_end' => true,
+        ])
+            ->assertForbidden();
     }
 
     public function test_participant_can_mark_duel_ended_after_grace_period(): void
@@ -282,6 +518,61 @@ class BattleApiTest extends TestCase
             ->assertJsonPath('data.loser_user_id', null)
             ->assertJsonPath('data.winner_validated', false)
             ->assertJsonPath('data.challenger_validated', false);
+    }
+
+    public function test_participant_can_void_unresolved_finalizing_duel_via_cancel(): void
+    {
+        [$battle, $target, $challenger] = $this->createOngoingBattle();
+
+        Sanctum::actingAs($challenger);
+        $this->postJson("/api/v1/duels/{$battle->id}/end")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'finalizing');
+
+        Sanctum::actingAs($target);
+        $response = $this->postJson("/api/v1/duels/{$battle->id}/cancel", [
+            'force_end' => true,
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.status', 'invalid')
+            ->assertJsonPath('data.winner_user_id', null)
+            ->assertJsonPath('data.loser_user_id', null)
+            ->assertJsonPath('data.winner_validated', false)
+            ->assertJsonPath('data.challenger_validated', false)
+            ->assertJsonPath('data.result_conflict_count', 0);
+    }
+
+    public function test_cannot_void_finalizing_duel_when_result_is_already_logged(): void
+    {
+        [$battle, $target, $challenger] = $this->createOngoingBattle();
+
+        Sanctum::actingAs($challenger);
+        $this->postJson("/api/v1/duels/{$battle->id}/end")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'finalizing');
+
+        Sanctum::actingAs($challenger);
+        $this->postJson("/api/v1/duels/{$battle->id}/result", [
+            'result' => 'win',
+        ])->assertOk()
+            ->assertJsonPath('data.status', 'finalizing');
+
+        Sanctum::actingAs($target);
+        $this->postJson("/api/v1/duels/{$battle->id}/cancel", [
+            'force_end' => true,
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['status']);
+    }
+
+    public function test_non_host_cannot_mark_duel_ended_after_grace_period(): void
+    {
+        [$battle, $target] = $this->createOngoingBattle();
+
+        Sanctum::actingAs($target);
+        $this->postJson("/api/v1/duels/{$battle->id}/end")
+            ->assertForbidden();
     }
 
     public function test_cannot_mark_duel_ended_within_grace_period(): void
@@ -329,7 +620,93 @@ class BattleApiTest extends TestCase
             ->assertJsonValidationErrors(['status']);
     }
 
-    public function test_participant_can_report_duel_and_it_moves_to_reported(): void
+    public function test_duel_is_voided_after_three_conflicting_result_attempts(): void
+    {
+        [$battle, $target, $challenger] = $this->createOngoingBattle();
+
+        Sanctum::actingAs($challenger);
+        $this->postJson("/api/v1/duels/{$battle->id}/end")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'finalizing');
+
+        for ($attempt = 1; $attempt <= 2; $attempt++) {
+            Sanctum::actingAs($challenger);
+            $this->postJson("/api/v1/duels/{$battle->id}/result", [
+                'result' => 'win',
+            ])->assertOk()
+                ->assertJsonPath('data.status', 'finalizing');
+
+            Sanctum::actingAs($target);
+            $this->postJson("/api/v1/duels/{$battle->id}/result", [
+                'result' => 'win',
+            ])->assertUnprocessable()
+                ->assertJsonValidationErrors(['result'])
+                ->assertJsonPath('errors.result_conflict_count.0', (string) $attempt)
+                ->assertJsonPath('errors.attempts_left.0', (string) (3 - $attempt));
+        }
+
+        Sanctum::actingAs($challenger);
+        $this->postJson("/api/v1/duels/{$battle->id}/result", [
+            'result' => 'win',
+        ])->assertOk()
+            ->assertJsonPath('data.status', 'finalizing');
+
+        Sanctum::actingAs($target);
+        $response = $this->postJson("/api/v1/duels/{$battle->id}/result", [
+            'result' => 'win',
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['result'])
+            ->assertJsonPath('errors.result.0', 'This duel has been voided.')
+            ->assertJsonPath('errors.attempts_left.0', '0')
+            ->assertJsonPath('errors.result_conflict_count.0', '3');
+
+        $this->assertDatabaseHas('battles', [
+            'id' => $battle->id,
+            'status' => 'invalid',
+            'winner_user_id' => null,
+            'loser_user_id' => null,
+            'winner_validated' => false,
+            'challenger_validated' => false,
+            'result_conflict_count' => 3,
+        ]);
+    }
+
+    public function test_participant_can_report_voided_duel_after_three_conflicts(): void
+    {
+        [$battle, $target, $challenger] = $this->createOngoingBattle();
+
+        Sanctum::actingAs($challenger);
+        $this->postJson("/api/v1/duels/{$battle->id}/end")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'finalizing');
+
+        for ($attempt = 1; $attempt <= 3; $attempt++) {
+            Sanctum::actingAs($challenger);
+            $this->postJson("/api/v1/duels/{$battle->id}/result", [
+                'result' => 'win',
+            ])->assertOk()
+                ->assertJsonPath('data.status', 'finalizing');
+
+            Sanctum::actingAs($target);
+            $this->postJson("/api/v1/duels/{$battle->id}/result", [
+                'result' => 'win',
+            ])->assertUnprocessable()
+                ->assertJsonValidationErrors(['result']);
+        }
+
+        Sanctum::actingAs($challenger);
+        $response = $this->postJson("/api/v1/duels/{$battle->id}/report", [
+            'message' => 'Opponent kept choosing same result three times.',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.status', 'reported')
+            ->assertJsonPath('data.result_conflict_count', 0);
+    }
+
+    public function test_cannot_report_duel_before_conflict_threshold(): void
     {
         [$battle, $target, $challenger] = $this->createOngoingBattle();
 
@@ -339,25 +716,23 @@ class BattleApiTest extends TestCase
             ->assertJsonPath('data.status', 'finalizing');
 
         Sanctum::actingAs($challenger);
-        $response = $this->postJson("/api/v1/duels/{$battle->id}/report", [
-            'message' => 'Opponent and I cannot agree on the result.',
-        ]);
+        $this->postJson("/api/v1/duels/{$battle->id}/result", [
+            'result' => 'win',
+        ])->assertOk();
 
-        $response->assertOk()
-            ->assertJsonPath('data.status', 'reported');
+        Sanctum::actingAs($target);
+        $this->postJson("/api/v1/duels/{$battle->id}/result", [
+            'result' => 'win',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['result'])
+            ->assertJsonPath('errors.result_conflict_count.0', '1')
+            ->assertJsonPath('errors.can_report_opponent.0', '0');
 
-        $this->assertDatabaseHas('incident_reports', [
-            'source_type' => 'battle',
-            'source_id' => $battle->id,
-            'reporter_user_id' => $challenger->id,
-            'reported_user_id' => $target->id,
-            'category' => 'duel_dispute',
-        ]);
-        $this->assertDatabaseHas('notifications', [
-            'notifiable_type' => User::class,
-            'notifiable_id' => $target->id,
-            'type' => IncidentReportSubmittedNotification::class,
-        ]);
+        Sanctum::actingAs($challenger);
+        $this->postJson("/api/v1/duels/{$battle->id}/report", [
+            'message' => 'Trying to report too early.',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['status']);
     }
 
     public function test_duel_moves_to_finalizing_after_first_result_submission(): void
@@ -378,7 +753,9 @@ class BattleApiTest extends TestCase
             ->assertJsonPath('data.winner_user_id', $challenger->id)
             ->assertJsonPath('data.loser_user_id', $target->id)
             ->assertJsonPath('data.winner_validated', false)
-            ->assertJsonPath('data.challenger_validated', true);
+            ->assertJsonPath('data.challenger_validated', true)
+            ->assertJsonPath('data.result_conflict_count', 0)
+            ->assertJsonPath('data.can_report_opponent', false);
     }
 
     public function test_duel_moves_to_game_over_after_both_players_submit_matching_result(): void
@@ -437,15 +814,18 @@ class BattleApiTest extends TestCase
         ]);
 
         $response->assertUnprocessable()
-            ->assertJsonValidationErrors(['result']);
+            ->assertJsonValidationErrors(['result'])
+            ->assertJsonPath('errors.result_conflict_count.0', '1')
+            ->assertJsonPath('errors.can_report_opponent.0', '0');
 
         $this->assertDatabaseHas('battles', [
             'id' => $battle->id,
-            'status' => 'ongoing',
+            'status' => 'finalizing',
             'winner_user_id' => null,
             'loser_user_id' => null,
             'winner_validated' => false,
             'challenger_validated' => false,
+            'result_conflict_count' => 1,
         ]);
     }
 
@@ -524,6 +904,36 @@ class BattleApiTest extends TestCase
             ->assertJsonPath('data.0.opponent.id', $target->id);
 
         $this->assertNotNull($response->json('data.0.points_delta'));
+    }
+
+    public function test_current_includes_actor_points_delta_for_recent_game_over_duel(): void
+    {
+        [$battle, $target, $challenger] = $this->createOngoingBattle();
+
+        Sanctum::actingAs($challenger);
+        $this->postJson("/api/v1/duels/{$battle->id}/end")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'finalizing');
+
+        Sanctum::actingAs($challenger);
+        $this->postJson("/api/v1/duels/{$battle->id}/result", [
+            'result' => 'win',
+        ])->assertOk();
+
+        Sanctum::actingAs($target);
+        $this->postJson("/api/v1/duels/{$battle->id}/result", [
+            'result' => 'loss',
+        ])->assertOk()
+            ->assertJsonPath('data.status', 'game_over');
+
+        Sanctum::actingAs($challenger);
+        $response = $this->getJson('/api/v1/duels/current');
+
+        $response->assertOk()
+            ->assertJsonPath('data.id', $battle->id)
+            ->assertJsonPath('data.status', 'game_over');
+
+        $this->assertNotNull($response->json('data.actor_points_delta'));
     }
 
     public function test_admin_and_moderator_cannot_use_player_battle_flow(): void

@@ -22,6 +22,7 @@ class Battle extends Model
             'ended_at' => 'datetime',
             'winner_validated' => 'boolean',
             'challenger_validated' => 'boolean',
+            'result_conflict_count' => 'integer',
         ];
     }
 

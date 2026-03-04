@@ -7,6 +7,8 @@ use Illuminate\Http\Resources\Json\JsonResource;
 
 class BattleResource extends JsonResource
 {
+    private const REPORT_CONFLICT_THRESHOLD = 3;
+
     /**
      * @return array<string, mixed>
      */
@@ -25,6 +27,14 @@ class BattleResource extends JsonResource
             'ended_at' => $this->ended_at,
             'winner_validated' => (bool) $this->winner_validated,
             'challenger_validated' => (bool) $this->challenger_validated,
+            'actor_points_delta' => $this->actor_points_delta !== null
+                ? (float) $this->actor_points_delta
+                : null,
+            'result_conflict_count' => (int) ($this->result_conflict_count ?? 0),
+            'can_report_opponent' => (bool) (
+                in_array($this->status, ['finalizing', 'invalid'], true)
+                && (int) ($this->result_conflict_count ?? 0) >= self::REPORT_CONFLICT_THRESHOLD
+            ),
             'user' => $this->whenLoaded('user', function (): ?array {
                 if (! $this->user) {
                     return null;

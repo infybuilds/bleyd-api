@@ -9,6 +9,7 @@ use App\Http\Requests\Api\V1\ResendVerificationRequest;
 use App\Http\Requests\Api\V1\UpdateProfileRequest;
 use App\Models\User;
 use App\Models\UserAddress;
+use App\Services\Auth\UserCapabilitiesService;
 use Illuminate\Auth\Events\Verified;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -22,6 +23,10 @@ use Spatie\Permission\Models\Role;
 
 class AuthController extends Controller
 {
+    public function __construct(
+        private readonly UserCapabilitiesService $userCapabilitiesService
+    ) {}
+
     public function register(RegisterRequest $request): JsonResponse
     {
         $payload = $request->validated();
@@ -250,6 +255,7 @@ class AuthController extends Controller
             'email' => $user->email,
             'email_verified_at' => $user->email_verified_at,
             'roles' => $user->getRoleNames()->values()->all(),
+            'capabilities' => $this->userCapabilitiesService->toArray($user),
             'address' => $user->address ? [
                 'region_id' => $user->address->region_id,
                 'province_id' => $user->address->province_id,

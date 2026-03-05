@@ -23,3 +23,7 @@ Homestead.json
 Homestead.yaml
 Thumbs.db
 .test
+.agents/
+scripts/verify-duel-websocket-prereqs.sh
+skills-lock.json
+database/seeders/TestUsersSeeder.php

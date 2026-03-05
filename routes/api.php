@@ -76,6 +76,7 @@ Route::prefix('v1')->group(function (): void {
 
         Route::middleware(['role:admin,sanctum'])->group(function (): void {
             Route::get('/admin/overview', [AdminDashboardController::class, 'overview']);
+            Route::get('/admin/organizer-grants', [AdminDashboardController::class, 'organizerGrants']);
             Route::get('/organizer-requests', [TournamentRequestController::class, 'index']);
             Route::patch('/organizer-requests/{tournamentRequest}', [TournamentRequestController::class, 'review']);
         });
@@ -114,6 +115,7 @@ Route::prefix('v1')->group(function (): void {
         Route::put('/tournaments/{tournament}/matches/{match}', [TournamentMatchController::class, 'update']);
         Route::patch('/tournaments/{tournament}/matches/{match}', [TournamentMatchController::class, 'update']);
         Route::post('/tournaments/{tournament}/matches/{match}/report-result', [TournamentMatchController::class, 'reportResult']);
+        Route::post('/tournaments/{tournament}/start', [TournamentBracketGenerationController::class, 'start']);
         Route::post(
             '/tournaments/{tournament}/bracket/swiss/generate-next-round',
             [TournamentBracketGenerationController::class, 'generateSwissNextRound']

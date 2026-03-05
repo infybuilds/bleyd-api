@@ -91,6 +91,48 @@ class OrganizerRequestApiTest extends TestCase
         $this->assertNotNull($grant?->valid_until);
     }
 
+    public function test_admin_can_list_active_organizer_grants(): void
+    {
+        $admin = User::factory()->create();
+        $activeOrganizer = User::factory()->create([
+            'username' => 'active-organizer',
+            'email' => 'active-organizer@example.test',
+        ]);
+        $inactiveOrganizer = User::factory()->create([
+            'username' => 'inactive-organizer',
+            'email' => 'inactive-organizer@example.test',
+        ]);
+
+        Role::findOrCreate('admin', 'sanctum');
+        Role::findOrCreate('organizer', 'sanctum');
+        $admin->assignRole('admin');
+        $activeOrganizer->assignRole('organizer');
+        $inactiveOrganizer->assignRole('organizer');
+
+        OrganizerGrant::query()->create([
+            'user_id' => $activeOrganizer->id,
+            'status' => 'active',
+            'valid_until' => now()->addDays(30)->toDateString(),
+            'last_renewed_at' => now(),
+        ]);
+
+        OrganizerGrant::query()->create([
+            'user_id' => $inactiveOrganizer->id,
+            'status' => 'inactive',
+            'valid_until' => now()->subDays(1)->toDateString(),
+            'last_renewed_at' => now()->subDays(60),
+        ]);
+
+        Sanctum::actingAs($admin);
+
+        $this->getJson('/api/v1/admin/organizer-grants?active_only=1&per_page=25')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.user_id', $activeOrganizer->id)
+            ->assertJsonPath('data.0.status', 'active')
+            ->assertJsonPath('data.0.is_active_now', true);
+    }
+
     public function test_non_admin_cannot_review_organizer_applications(): void
     {
         $player = User::factory()->create();

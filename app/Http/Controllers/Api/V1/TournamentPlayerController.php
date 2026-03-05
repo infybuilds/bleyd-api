@@ -23,6 +23,10 @@ class TournamentPlayerController extends Controller
             ->where('tournament_id', $tournament->id)
             ->with(['user', 'category', 'checkedInByUser']);
 
+        if ($request->filled('user_id')) {
+            $query->where('user_id', (int) $request->integer('user_id'));
+        }
+
         if ($status = $request->string('status')->toString()) {
             $query->where('status', $status);
         }
@@ -77,10 +81,14 @@ class TournamentPlayerController extends Controller
         $payload['user_id'] = $targetUserId;
 
         if (! $isOrganizer) {
-            unset($payload['status']);
-        }
+            unset($payload['status'], $payload['check_in']);
 
-        $payload['status'] = $payload['status'] ?? 'pending';
+            $requiresCheckIn = (bool) $tournament->registration()
+                ->value('require_check_in');
+            $payload['status'] = $requiresCheckIn ? 'pending' : 'active';
+        } else {
+            $payload['status'] = $payload['status'] ?? 'pending';
+        }
 
         if (($payload['check_in'] ?? false) === true) {
             $payload['checked_in_at'] = now();

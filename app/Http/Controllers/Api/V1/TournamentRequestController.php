@@ -9,6 +9,7 @@ use App\Http\Resources\Api\V1\TournamentRequestResource;
 use App\Models\OrganizerGrant;
 use App\Models\TournamentRequest;
 use App\Models\User;
+use App\Services\Auth\UserCapabilitiesService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -45,19 +46,16 @@ class TournamentRequestController extends Controller
         return TournamentRequestResource::collection($requests);
     }
 
-    public function store(Request $request): JsonResponse
+    public function store(Request $request, UserCapabilitiesService $capabilitiesService): JsonResponse
     {
         $actor = $request->user();
         abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
 
-        if ($actor->hasAnyRole(['admin', 'moderator', 'organizer'])) {
+        if (! $capabilitiesService->isOrganizerRequestRoleEligible($actor)) {
             abort(Response::HTTP_FORBIDDEN, 'Only players can apply to become organizers.');
         }
 
-        $hasPending = TournamentRequest::query()
-            ->where('requester_user_id', $actor->id)
-            ->where('status', 'for_verification')
-            ->exists();
+        $hasPending = $capabilitiesService->hasPendingOrganizerRequest($actor);
 
         if ($hasPending) {
             throw ValidationException::withMessages([

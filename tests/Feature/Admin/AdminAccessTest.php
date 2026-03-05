@@ -22,6 +22,7 @@ class AdminAccessTest extends TestCase
 
         Sanctum::actingAs($player);
         $this->getJson('/api/v1/admin/overview')->assertForbidden();
+        $this->getJson('/api/v1/admin/organizer-grants')->assertForbidden();
 
         $admin = User::factory()->create();
         $admin->assignRole('admin');
@@ -36,6 +37,13 @@ class AdminAccessTest extends TestCase
                     'organizer_requests_pending',
                     'organizer_grants_active',
                 ],
+            ]);
+        $this->getJson('/api/v1/admin/organizer-grants')
+            ->assertOk()
+            ->assertJsonStructure([
+                'data',
+                'links',
+                'meta',
             ]);
     }
 

@@ -166,6 +166,73 @@ class BattleApiTest extends TestCase
         ]);
     }
 
+    public function test_stale_ready_duel_is_auto_expired_and_does_not_block_new_challenge(): void
+    {
+        config(['duel.ready_duel_ttl_seconds' => 60]);
+
+        $challenger = User::factory()->create();
+        $target = User::factory()->create([
+            'username' => 'stale-ready-target',
+        ]);
+        $other = User::factory()->create();
+
+        $staleBattle = Battle::query()->create([
+            'user_id' => $target->id,
+            'challenger_id' => $other->id,
+            'battle_code' => 'READY001',
+            'status' => 'ready',
+            'mode' => 'instant',
+        ]);
+
+        Battle::query()
+            ->whereKey($staleBattle->id)
+            ->update(['updated_at' => now()->subMinutes(5)]);
+
+        Sanctum::actingAs($challenger);
+
+        $response = $this->postJson('/api/v1/duels/challenges', [
+            'username' => 'stale-ready-target',
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.user_id', $target->id)
+            ->assertJsonPath('data.challenger_id', $challenger->id)
+            ->assertJsonPath('data.status', 'pending');
+
+        $this->assertDatabaseHas('battles', [
+            'id' => $staleBattle->id,
+            'status' => 'invalid',
+        ]);
+    }
+
+    public function test_fresh_ready_duel_still_blocks_new_challenge(): void
+    {
+        config(['duel.ready_duel_ttl_seconds' => 60]);
+
+        $challenger = User::factory()->create();
+        $target = User::factory()->create([
+            'username' => 'fresh-ready-target',
+        ]);
+        $other = User::factory()->create();
+
+        Battle::query()->create([
+            'user_id' => $target->id,
+            'challenger_id' => $other->id,
+            'battle_code' => 'READY002',
+            'status' => 'ready',
+            'mode' => 'instant',
+        ]);
+
+        Sanctum::actingAs($challenger);
+
+        $response = $this->postJson('/api/v1/duels/challenges', [
+            'username' => 'fresh-ready-target',
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['duel']);
+    }
+
     public function test_stale_unresolved_finalizing_duel_is_auto_expired_and_does_not_block_new_challenge(): void
     {
         config(['duel.unresolved_finalizing_ttl_seconds' => 60]);
@@ -291,6 +358,36 @@ class BattleApiTest extends TestCase
         $response->assertOk()
             ->assertJsonPath('data.id', $latestBattle->id)
             ->assertJsonPath('data.status', 'ongoing');
+    }
+
+    public function test_current_marks_auto_expired_pre_start_duel_as_timed_out(): void
+    {
+        config(['duel.pending_challenge_ttl_seconds' => 60]);
+
+        $user = User::factory()->create();
+        $challenger = User::factory()->create();
+
+        $staleBattle = Battle::query()->create([
+            'user_id' => $user->id,
+            'challenger_id' => $challenger->id,
+            'battle_code' => 'TIMEOUT1',
+            'status' => 'pending',
+            'mode' => 'instant',
+        ]);
+
+        $staleBattle->forceFill([
+            'created_at' => now()->subMinutes(5),
+            'updated_at' => now()->subMinutes(5),
+        ])->save();
+
+        Sanctum::actingAs($user);
+
+        $response = $this->getJson('/api/v1/duels/current');
+
+        $response->assertOk()
+            ->assertJsonPath('data.id', $staleBattle->id)
+            ->assertJsonPath('data.status', 'invalid')
+            ->assertJsonPath('data.timed_out', true);
     }
 
     public function test_authenticated_user_can_open_duel_stream(): void

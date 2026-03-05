@@ -5,6 +5,7 @@ namespace Tests\Feature\Api\V1;
 use App\Models\Tournament;
 use App\Models\TournamentCategory;
 use App\Models\TournamentPlayer;
+use App\Models\TournamentRegistration;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
@@ -49,7 +50,7 @@ class TournamentPlayerApiTest extends TestCase
             ->assertJsonPath('data.user_id', $playerUser->id);
     }
 
-    public function test_authenticated_user_can_join_tournament_as_player(): void
+    public function test_authenticated_user_can_join_tournament_as_active_player_when_check_in_not_required(): void
     {
         $organizer = User::factory()->create();
         $joiner = User::factory()->create();
@@ -58,6 +59,46 @@ class TournamentPlayerApiTest extends TestCase
             'organizer_user_id' => $organizer->id,
             'title' => 'Join Cup',
             'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => false,
+        ]);
+
+        Sanctum::actingAs($joiner);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.tournament_id', $tournament->id)
+            ->assertJsonPath('data.user_id', $joiner->id)
+            ->assertJsonPath('data.status', 'active');
+
+        $this->assertDatabaseHas('tournament_players', [
+            'tournament_id' => $tournament->id,
+            'user_id' => $joiner->id,
+            'status' => 'active',
+        ]);
+    }
+
+    public function test_authenticated_user_can_join_tournament_as_pending_player_when_check_in_required(): void
+    {
+        $organizer = User::factory()->create();
+        $joiner = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Pending Join Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => true,
+            'check_in_admin_only' => true,
         ]);
 
         Sanctum::actingAs($joiner);

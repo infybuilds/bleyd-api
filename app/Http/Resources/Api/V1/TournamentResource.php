@@ -35,6 +35,29 @@ class TournamentResource extends JsonResource
             'province_id' => $this->province_id,
             'city_id' => $this->city_id,
             'players_count' => $this->whenCounted('players'),
+            'registration' => $this->whenLoaded('registration', function (): ?array {
+                if (! $this->registration) {
+                    return null;
+                }
+
+                return [
+                    'registration_type' => $this->registration->registration_type,
+                    'require_check_in' => $this->registration->require_check_in,
+                    'check_in_admin_only' => $this->registration->check_in_admin_only,
+                    'check_in_duration' => $this->registration->check_in_duration,
+                ];
+            }),
+            'viewer_player' => $this->whenLoaded('viewerPlayer', function (): ?array {
+                if (! $this->viewerPlayer) {
+                    return null;
+                }
+
+                return [
+                    'id' => $this->viewerPlayer->id,
+                    'status' => $this->viewerPlayer->status,
+                    'checked_in_at' => $this->viewerPlayer->checked_in_at,
+                ];
+            }),
             'organizer_user' => $this->whenLoaded('organizerUser', function (): ?array {
                 if (! $this->organizerUser) {
                     return null;

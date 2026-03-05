@@ -122,7 +122,8 @@ class RankingApiTest extends TestCase
         $this->getJson("/api/v1/rankings/boards/{$board->id}/scores?sort_by=points&sort_dir=desc")
             ->assertOk()
             ->assertJsonPath('data.0.user_id', $userA->id)
-            ->assertJsonPath('data.0.rank_position', 1);
+            ->assertJsonPath('data.0.rank_position', 1)
+            ->assertJsonPath('data.0.user.profile_image_url', null);
 
         $this->getJson("/api/v1/rankings/boards/{$board->id}/history?source_type=manual_adjustment")
             ->assertOk()
@@ -192,5 +193,50 @@ class RankingApiTest extends TestCase
         $this->getJson("/api/v1/rankings/boards/{$board->id}/scores?sort_by=invalid_field")
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['sort_by']);
+    }
+
+    public function test_ranking_scores_are_capped_to_top_100_entries(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        $users = User::factory()->count(120)->create();
+
+        foreach ($users as $index => $user) {
+            RankingScore::query()->create([
+                'leaderboard_id' => $board->id,
+                'user_id' => $user->id,
+                'points' => 120 - $index,
+                'wins' => 120 - $index,
+                'losses' => 0,
+                'draws' => 0,
+                'matches_played' => 120 - $index,
+                'rank_position' => $index + 1,
+            ]);
+        }
+
+        $response = $this->getJson(
+            "/api/v1/rankings/boards/{$board->id}/scores?sort_by=points&sort_dir=desc&per_page=100"
+        );
+
+        $response
+            ->assertOk()
+            ->assertJsonCount(100, 'data')
+            ->assertJsonPath('data.0.rank_position', 1)
+            ->assertJsonPath('data.99.rank_position', 100);
+
+        $payload = $response->json();
+        $nextUrl = $payload['next_page_url'] ?? ($payload['links']['next'] ?? null);
+        $this->assertNull($nextUrl);
     }
 }

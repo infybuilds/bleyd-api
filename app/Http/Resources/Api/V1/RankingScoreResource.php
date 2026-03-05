@@ -4,6 +4,7 @@ namespace App\Http\Resources\Api\V1;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Facades\Storage;
 
 class RankingScoreResource extends JsonResource
 {
@@ -32,6 +33,10 @@ class RankingScoreResource extends JsonResource
                     'id' => $this->user->id,
                     'name' => $this->user->name,
                     'username' => $this->user->username,
+                    'profile_image_path' => $this->user->profile_image_path,
+                    'profile_image_url' => $this->user->profile_image_path
+                        ? Storage::disk('public')->url((string) $this->user->profile_image_path)
+                        : null,
                 ];
             }),
             'created_at' => $this->created_at,

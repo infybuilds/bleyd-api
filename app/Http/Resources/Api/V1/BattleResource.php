@@ -14,6 +14,14 @@ class BattleResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        $isTimedOutPreStartDuel = $this->status === 'invalid'
+            && $this->started_at === null
+            && (int) ($this->result_conflict_count ?? 0) === 0
+            && $this->winner_user_id === null
+            && $this->loser_user_id === null
+            && ! (bool) $this->winner_validated
+            && ! (bool) $this->challenger_validated;
+
         return [
             'id' => $this->id,
             'user_id' => $this->user_id,
@@ -31,6 +39,7 @@ class BattleResource extends JsonResource
                 ? (float) $this->actor_points_delta
                 : null,
             'result_conflict_count' => (int) ($this->result_conflict_count ?? 0),
+            'timed_out' => $isTimedOutPreStartDuel,
             'can_report_opponent' => (bool) (
                 in_array($this->status, ['finalizing', 'invalid'], true)
                 && (int) ($this->result_conflict_count ?? 0) >= self::REPORT_CONFLICT_THRESHOLD

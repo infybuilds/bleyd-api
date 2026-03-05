@@ -11,7 +11,19 @@ return [
     | new challenge attempts for the same users.
     |
     */
-    'pending_challenge_ttl_seconds' => (int) env('DUEL_PENDING_CHALLENGE_TTL_SECONDS', 600),
+    'pending_challenge_ttl_seconds' => (int) env('DUEL_PENDING_CHALLENGE_TTL_SECONDS', 60),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Ready Duel TTL
+    |--------------------------------------------------------------------------
+    |
+    | Accepted duels in `ready` state older than this number of seconds are
+    | auto-expired. This prevents stale accepted lobbies from blocking users
+    | from creating a new duel.
+    |
+    */
+    'ready_duel_ttl_seconds' => (int) env('DUEL_READY_DUEL_TTL_SECONDS', 60),
 
     /*
     |--------------------------------------------------------------------------

@@ -13,8 +13,8 @@ use App\Http\Resources\Api\V1\RankingScoreResource;
 use App\Http\Resources\Api\V1\RankingTypeResource;
 use App\Models\RankingBoard;
 use App\Models\RankingHistory;
-use App\Models\RankingScore;
 use App\Models\RankingType;
+use App\Services\Ranking\ListRankingBoardScoresService;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 
 class RankingController extends Controller
@@ -86,19 +86,11 @@ class RankingController extends Controller
 
     public function scores(
         IndexRankingBoardScoresRequest $request,
-        RankingBoard $board
+        RankingBoard $board,
+        ListRankingBoardScoresService $service
     ): AnonymousResourceCollection {
-        $filters = $request->validated();
-
-        $sortBy = $filters['sort_by'] ?? 'rank_position';
-        $sortDir = $filters['sort_dir'] ?? ($sortBy === 'points' ? 'desc' : 'asc');
-
-        $scores = RankingScore::query()
-            ->where('leaderboard_id', $board->id)
-            ->with('user')
-            ->orderBy($sortBy, $sortDir)
-            ->orderBy('id', $sortDir)
-            ->cursorPaginate(max(1, min((int) ($filters['per_page'] ?? 20), 100)))
+        $scores = $service
+            ->handle($board, $request->validated())
             ->appends($request->query());
 
         return RankingScoreResource::collection($scores);

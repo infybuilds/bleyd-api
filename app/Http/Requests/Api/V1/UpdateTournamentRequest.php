@@ -21,6 +21,13 @@ class UpdateTournamentRequest extends FormRequest
             'category_id' => ['sometimes', 'nullable', 'integer', 'exists:tournament_categories,id'],
             'type_id' => ['sometimes', 'nullable', 'integer', 'exists:tournament_types,id'],
             'format_id' => ['sometimes', 'nullable', 'integer', 'exists:tournament_formats,id'],
+            'type_name' => ['sometimes', 'nullable', Rule::in(['single_stage', 'double_stage'])],
+            'format_name' => ['sometimes', 'nullable', Rule::in([
+                'single_elimination',
+                'double_elimination',
+                'swiss',
+                'round_robin',
+            ])],
             'winner_player_id' => ['sometimes', 'nullable', 'integer', 'exists:tournament_players,id'],
             'title' => ['sometimes', 'string', 'max:255'],
             'slug' => [

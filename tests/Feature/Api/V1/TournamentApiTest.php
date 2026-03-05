@@ -6,6 +6,8 @@ use App\Models\OrganizerGrant;
 use App\Models\Tournament;
 use App\Models\TournamentCategory;
 use App\Models\TournamentFormat;
+use App\Models\TournamentPlayer;
+use App\Models\TournamentRegistration;
 use App\Models\TournamentType;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -275,6 +277,41 @@ class TournamentApiTest extends TestCase
         $response->assertOk()
             ->assertJsonPath('data.id', $tournament->id)
             ->assertJsonPath('data.slug', 'slug-cup');
+    }
+
+    public function test_authenticated_viewer_receives_registration_and_viewer_player_context(): void
+    {
+        $organizer = User::factory()->create();
+        $viewer = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Viewer Context Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => true,
+            'check_in_admin_only' => true,
+            'check_in_duration' => 60,
+        ]);
+
+        $player = TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $viewer->id,
+            'status' => 'pending',
+        ]);
+
+        Sanctum::actingAs($viewer);
+
+        $this->getJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertOk()
+            ->assertJsonPath('data.registration.require_check_in', true)
+            ->assertJsonPath('data.registration.check_in_admin_only', true)
+            ->assertJsonPath('data.viewer_player.id', $player->id)
+            ->assertJsonPath('data.viewer_player.status', 'pending');
     }
 
     public function test_duplicate_tournament_slug_is_rejected_on_create(): void

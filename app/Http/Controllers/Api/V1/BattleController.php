@@ -29,10 +29,12 @@ use Throwable;
 class BattleController extends Controller
 {
     private const CANCEL_GRACE_SECONDS = 150;
-    private const PENDING_CHALLENGE_TTL_SECONDS = 600;
+    private const PENDING_CHALLENGE_TTL_SECONDS = 60;
+    private const READY_DUEL_TTL_SECONDS = 60;
     private const UNRESOLVED_FINALIZING_TTL_SECONDS = 1800;
     private const RESULT_CONFLICT_THRESHOLD = 3;
     private const DUEL_CURRENT_CACHE_TTL_SECONDS = 15;
+    private const DUEL_EXPIRY_MAINTENANCE_INTERVAL_SECONDS = 30;
     private const DUEL_STREAM_VERSION_TTL_SECONDS = 21600;
     private const DUEL_STREAM_DURATION_SECONDS = 55;
     private const DUEL_STREAM_HEARTBEAT_SECONDS = 20;
@@ -78,6 +80,7 @@ class BattleController extends Controller
         }
 
         $this->expireStalePendingBattlesForUsers([(int) $challenger->id, (int) $target->id]);
+        $this->expireStaleReadyBattlesForUsers([(int) $challenger->id, (int) $target->id]);
         $this->expireStaleUnresolvedFinalizingBattlesForUsers([(int) $challenger->id, (int) $target->id]);
 
         $existingBattle = Battle::query()
@@ -116,8 +119,7 @@ class BattleController extends Controller
         $user = $request->user();
         abort_if(! $user, Response::HTTP_UNAUTHORIZED);
         $this->ensureUserCanBattle($user);
-        $this->expireStalePendingBattlesForUsers([(int) $user->id]);
-        $this->expireStaleUnresolvedFinalizingBattlesForUsers([(int) $user->id]);
+        $this->runDuelExpiryMaintenanceForUsers([(int) $user->id]);
 
         return response()->json([
             'data' => $this->resolveCurrentBattlePayload($user),
@@ -763,6 +765,102 @@ class BattleController extends Controller
     private function pendingChallengeExpirySeconds(): int
     {
         return max(0, (int) config('duel.pending_challenge_ttl_seconds', self::PENDING_CHALLENGE_TTL_SECONDS));
+    }
+
+    /**
+     * @param array<int, int> $userIds
+     */
+    private function expireStaleReadyBattlesForUsers(array $userIds): void
+    {
+        $expirySeconds = $this->readyDuelExpirySeconds();
+        if ($expirySeconds <= 0) {
+            return;
+        }
+
+        $uniqueUserIds = array_values(array_unique(array_filter($userIds, fn ($userId) => (int) $userId > 0)));
+        if ($uniqueUserIds === []) {
+            return;
+        }
+
+        $cutoff = now()->subSeconds($expirySeconds);
+        $staleBattles = Battle::query()
+            ->select(['id', 'user_id', 'challenger_id'])
+            ->where('status', 'ready')
+            ->where('updated_at', '<', $cutoff)
+            ->where(function ($query) use ($uniqueUserIds): void {
+                $query->whereIn('user_id', $uniqueUserIds)
+                    ->orWhereIn('challenger_id', $uniqueUserIds);
+            })
+            ->get();
+
+        if ($staleBattles->isEmpty()) {
+            return;
+        }
+
+        $staleIds = $staleBattles->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $affectedUserIds = $staleBattles->flatMap(function (Battle $battle): array {
+            return [(int) $battle->user_id, (int) $battle->challenger_id];
+        })->unique()->values()->all();
+
+        Battle::query()
+            ->whereIn('id', $staleIds)
+            ->update([
+                'status' => 'invalid',
+                'winner_user_id' => null,
+                'loser_user_id' => null,
+                'winner_validated' => false,
+                'challenger_validated' => false,
+                'result_conflict_count' => 0,
+                'ended_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        $this->refreshDuelRealtimeStateForUsers($affectedUserIds);
+    }
+
+    private function readyDuelExpirySeconds(): int
+    {
+        return max(0, (int) config('duel.ready_duel_ttl_seconds', self::READY_DUEL_TTL_SECONDS));
+    }
+
+    /**
+     * @param array<int, int> $userIds
+     */
+    private function runDuelExpiryMaintenanceForUsers(array $userIds): void
+    {
+        $uniqueUserIds = array_values(array_unique(array_filter($userIds, fn ($userId) => (int) $userId > 0)));
+        if ($uniqueUserIds === []) {
+            return;
+        }
+
+        $usersToRefresh = [];
+
+        foreach ($uniqueUserIds as $userId) {
+            $key = "duel:expiry:maintenance:user:{$userId}";
+            $shouldRun = true;
+
+            try {
+                $shouldRun = Cache::add(
+                    $key,
+                    now()->toIso8601String(),
+                    now()->addSeconds(self::DUEL_EXPIRY_MAINTENANCE_INTERVAL_SECONDS)
+                );
+            } catch (Throwable) {
+                $shouldRun = true;
+            }
+
+            if ($shouldRun) {
+                $usersToRefresh[] = (int) $userId;
+            }
+        }
+
+        if ($usersToRefresh === []) {
+            return;
+        }
+
+        $this->expireStalePendingBattlesForUsers($usersToRefresh);
+        $this->expireStaleReadyBattlesForUsers($usersToRefresh);
+        $this->expireStaleUnresolvedFinalizingBattlesForUsers($usersToRefresh);
     }
 
     /**

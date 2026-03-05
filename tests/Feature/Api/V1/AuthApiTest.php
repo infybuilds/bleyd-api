@@ -3,9 +3,11 @@
 namespace Tests\Feature\Api\V1;
 
 use App\Models\City;
+use App\Models\OrganizerGrant;
 use App\Models\Province;
 use App\Models\Region;
 use App\Models\Tournament;
+use App\Models\TournamentRequest;
 use App\Models\User;
 use App\Models\UserAddress;
 use Illuminate\Auth\Notifications\VerifyEmail;
@@ -15,6 +17,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Laravel\Sanctum\Sanctum;
+use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
 class AuthApiTest extends TestCase
@@ -114,10 +117,30 @@ class AuthApiTest extends TestCase
         $response->assertOk()
             ->assertJsonPath('token_type', 'Bearer')
             ->assertJsonPath('user.id', $user->id)
+            ->assertJsonPath('user.capabilities.can_request_organizer', true)
+            ->assertJsonPath('user.capabilities.can_access_admin_panel', false)
+            ->assertJsonPath('user.capabilities.can_access_member_surface', true)
+            ->assertJsonPath('user.capabilities.can_create_tournament', false)
             ->assertJsonStructure([
                 'access_token',
                 'token_type',
-                'user' => ['id', 'name', 'first_name', 'last_name', 'gender', 'username', 'email', 'email_verified_at'],
+                'user' => [
+                    'id',
+                    'name',
+                    'first_name',
+                    'last_name',
+                    'gender',
+                    'username',
+                    'email',
+                    'email_verified_at',
+                    'capabilities' => [
+                        'can_access_admin_panel',
+                        'can_access_member_surface',
+                        'can_create_tournament',
+                        'can_request_organizer',
+                        'has_pending_organizer_request',
+                    ],
+                ],
             ]);
 
         $this->assertDatabaseCount('personal_access_tokens', 1);
@@ -274,7 +297,84 @@ class AuthApiTest extends TestCase
         $response->assertOk()
             ->assertJsonPath('user.id', $user->id)
             ->assertJsonPath('user.address.city_id', $city->id)
-            ->assertJsonPath('user.profile_image_url', null);
+            ->assertJsonPath('user.profile_image_url', null)
+            ->assertJsonPath('user.capabilities.can_request_organizer', true)
+            ->assertJsonPath('user.capabilities.has_pending_organizer_request', false);
+    }
+
+    public function test_profile_capabilities_reflect_pending_organizer_request(): void
+    {
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+
+        TournamentRequest::query()->create([
+            'requester_user_id' => $user->id,
+            'status' => 'for_verification',
+        ]);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->getJson('/api/v1/auth/profile');
+
+        $response->assertOk()
+            ->assertJsonPath('user.capabilities.can_request_organizer', false)
+            ->assertJsonPath('user.capabilities.has_pending_organizer_request', true);
+    }
+
+    public function test_admin_capabilities_cannot_create_tournament(): void
+    {
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+
+        Role::findOrCreate('admin', 'sanctum');
+        Role::findOrCreate('organizer', 'sanctum');
+        $user->assignRole('admin');
+        $user->assignRole('organizer');
+
+        OrganizerGrant::query()->create([
+            'user_id' => $user->id,
+            'status' => 'active',
+            'valid_until' => now()->addDays(365)->toDateString(),
+            'last_renewed_at' => now(),
+        ]);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->getJson('/api/v1/auth/profile');
+
+        $response->assertOk()
+            ->assertJsonPath('user.capabilities.can_access_admin_panel', true)
+            ->assertJsonPath('user.capabilities.can_access_member_surface', false)
+            ->assertJsonPath('user.capabilities.can_create_tournament', false);
+    }
+
+    public function test_organizer_capabilities_require_active_organizer_grant(): void
+    {
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+
+        Role::findOrCreate('organizer', 'sanctum');
+        $user->assignRole('organizer');
+
+        Sanctum::actingAs($user);
+
+        $withoutGrant = $this->getJson('/api/v1/auth/profile');
+        $withoutGrant->assertOk()
+            ->assertJsonPath('user.capabilities.can_create_tournament', false);
+
+        OrganizerGrant::query()->create([
+            'user_id' => $user->id,
+            'status' => 'active',
+            'valid_until' => now()->addDays(365)->toDateString(),
+            'last_renewed_at' => now(),
+        ]);
+
+        $withGrant = $this->getJson('/api/v1/auth/profile');
+        $withGrant->assertOk()
+            ->assertJsonPath('user.capabilities.can_create_tournament', true);
     }
 
     public function test_verified_user_can_update_profile_fields_location_and_image(): void

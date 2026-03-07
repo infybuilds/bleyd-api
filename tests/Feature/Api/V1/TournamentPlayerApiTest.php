@@ -117,6 +117,118 @@ class TournamentPlayerApiTest extends TestCase
         ]);
     }
 
+    public function test_authenticated_user_can_join_tournament_as_active_player_when_self_check_in_is_enabled(): void
+    {
+        $organizer = User::factory()->create();
+        $joiner = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Self Check-In Join Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => true,
+            'check_in_admin_only' => false,
+        ]);
+
+        Sanctum::actingAs($joiner);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.tournament_id', $tournament->id)
+            ->assertJsonPath('data.user_id', $joiner->id)
+            ->assertJsonPath('data.status', 'active')
+            ->assertJsonPath('data.checked_in_at', null);
+
+        $this->assertDatabaseHas('tournament_players', [
+            'tournament_id' => $tournament->id,
+            'user_id' => $joiner->id,
+            'status' => 'active',
+            'checked_in_at' => null,
+        ]);
+    }
+
+    public function test_player_can_self_check_in_when_tournament_allows_player_check_in(): void
+    {
+        $organizer = User::factory()->create();
+        $playerUser = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Self Check-In Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->addMinutes(30),
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => true,
+            'check_in_admin_only' => false,
+            'check_in_duration' => 60,
+        ]);
+
+        $player = TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $playerUser->id,
+            'status' => 'pending',
+        ]);
+
+        Sanctum::actingAs($playerUser);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}/check-in");
+
+        $response->assertOk()
+            ->assertJsonPath('data.id', $player->id)
+            ->assertJsonPath('data.status', 'active')
+            ->assertJsonPath('data.checked_in_by', $playerUser->id);
+
+        $this->assertDatabaseHas('tournament_players', [
+            'id' => $player->id,
+            'status' => 'active',
+            'checked_in_by' => $playerUser->id,
+        ]);
+    }
+
+    public function test_player_self_check_in_is_rejected_when_admin_only_check_in_is_enabled(): void
+    {
+        $organizer = User::factory()->create();
+        $playerUser = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Admin Check-In Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->addMinutes(30),
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => true,
+            'check_in_admin_only' => true,
+            'check_in_duration' => 60,
+        ]);
+
+        $player = TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $playerUser->id,
+            'status' => 'pending',
+        ]);
+
+        Sanctum::actingAs($playerUser);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}/check-in");
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['check_in_admin_only']);
+    }
+
     public function test_user_cannot_join_same_tournament_twice(): void
     {
         $organizer = User::factory()->create();

@@ -4,6 +4,7 @@ namespace App\Services\Ranking;
 
 use App\Models\RankingBoard;
 use App\Models\RankingScore;
+use App\Models\User;
 use Illuminate\Pagination\CursorPaginator;
 
 class ListRankingBoardScoresService
@@ -18,6 +19,11 @@ class ListRankingBoardScoresService
         $sortBy = $filters['sort_by'] ?? 'rank_position';
         $sortDir = $filters['sort_dir'] ?? ($sortBy === 'points' ? 'desc' : 'asc');
         $perPage = max(1, min((int) ($filters['per_page'] ?? 20), self::MAX_BOARD_SCORES));
+        $includeUnranked = (bool) ($filters['include_unranked'] ?? false);
+
+        if ($includeUnranked) {
+            $this->ensureUnrankedScoresExist($board);
+        }
 
         $topScoreIds = RankingScore::query()
             ->where('leaderboard_id', $board->id)
@@ -33,9 +39,36 @@ class ListRankingBoardScoresService
                 fn ($query) => $query->whereIn('id', $topScoreIds->all()),
                 fn ($query) => $query->whereRaw('1 = 0')
             )
-            ->with('user')
+            ->with(['user.address.city', 'user.address.province'])
             ->orderBy($sortBy, $sortDir)
             ->orderBy('id', $sortDir)
             ->cursorPaginate($perPage);
+    }
+
+    private function ensureUnrankedScoresExist(RankingBoard $board): void
+    {
+        $now = now();
+
+        User::query()
+            ->select('users.id')
+            ->whereDoesntHave('roles', function ($query): void {
+                $query->whereIn('name', ['admin', 'moderator']);
+            })
+            ->whereDoesntHave('rankingScores', function ($query) use ($board): void {
+                $query->where('leaderboard_id', (int) $board->id);
+            })
+            ->orderBy('users.id')
+            ->chunkById(500, function ($users) use ($board, $now): void {
+                $rows = $users->map(fn ($user): array => [
+                    'leaderboard_id' => (int) $board->id,
+                    'user_id' => (int) $user->id,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ])->all();
+
+                if ($rows !== []) {
+                    RankingScore::query()->insertOrIgnore($rows);
+                }
+            }, 'id');
     }
 }

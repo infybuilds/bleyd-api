@@ -8,6 +8,7 @@ use App\Http\Requests\Api\V1\UpdateTournamentPlayerRequest;
 use App\Http\Resources\Api\V1\TournamentPlayerResource;
 use App\Models\Tournament;
 use App\Models\TournamentPlayer;
+use App\Models\TournamentRegistration;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -83,9 +84,10 @@ class TournamentPlayerController extends Controller
         if (! $isOrganizer) {
             unset($payload['status'], $payload['check_in']);
 
-            $requiresCheckIn = (bool) $tournament->registration()
-                ->value('require_check_in');
-            $payload['status'] = $requiresCheckIn ? 'pending' : 'active';
+            $registration = $tournament->registration()->first();
+            $requiresCheckIn = (bool) ($registration?->require_check_in ?? false);
+            $checkInAdminOnly = (bool) ($registration?->check_in_admin_only ?? false);
+            $payload['status'] = $requiresCheckIn && $checkInAdminOnly ? 'pending' : 'active';
         } else {
             $payload['status'] = $payload['status'] ?? 'pending';
         }
@@ -172,6 +174,35 @@ class TournamentPlayerController extends Controller
         return response()->noContent();
     }
 
+    public function checkIn(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+        abort_if(
+            (int) $actor->id !== (int) $player->user_id,
+            Response::HTTP_FORBIDDEN,
+            'You can only check in your own tournament entry.'
+        );
+
+        $registration = $tournament->registration()->first();
+        $this->ensureSelfCheckInAllowed($registration);
+        $this->ensureCheckInWindowOpen($tournament, $registration);
+
+        $player->checked_in_at = now();
+        $player->checked_in_by = $actor->id;
+
+        if ($player->status === 'pending') {
+            $player->status = 'active';
+        }
+
+        $player->save();
+        $player->load(['user', 'category', 'checkedInByUser']);
+
+        return new TournamentPlayerResource($player);
+    }
+
     private function resolveTournamentPlayer(Tournament $tournament, TournamentPlayer $player): TournamentPlayer
     {
         abort_if((int) $player->tournament_id !== (int) $tournament->id, Response::HTTP_NOT_FOUND);
@@ -203,6 +234,48 @@ class TournamentPlayerController extends Controller
         if ($tournament->starts_at !== null && now()->greaterThanOrEqualTo($tournament->starts_at)) {
             throw ValidationException::withMessages([
                 'starts_at' => ['You can only withdraw before the tournament starts.'],
+            ]);
+        }
+    }
+
+    private function ensureSelfCheckInAllowed(?TournamentRegistration $registration): void
+    {
+        if (! $registration || ! $registration->require_check_in) {
+            throw ValidationException::withMessages([
+                'registration' => ['This tournament does not require check-in.'],
+            ]);
+        }
+
+        if ($registration->check_in_admin_only) {
+            throw ValidationException::withMessages([
+                'check_in_admin_only' => ['Check-in must be done by an organizer for this tournament.'],
+            ]);
+        }
+    }
+
+    private function ensureCheckInWindowOpen(Tournament $tournament, TournamentRegistration $registration): void
+    {
+        if ($registration->check_in_closed_at !== null && now()->greaterThanOrEqualTo($registration->check_in_closed_at)) {
+            throw ValidationException::withMessages([
+                'check_in_closed_at' => ['Check-in is closed for this tournament.'],
+            ]);
+        }
+
+        if ($tournament->starts_at === null || ! $registration->check_in_duration || $registration->check_in_duration < 1) {
+            return;
+        }
+
+        $checkInOpensAt = $tournament->starts_at->copy()->subMinutes((int) $registration->check_in_duration);
+
+        if (now()->lt($checkInOpensAt)) {
+            throw ValidationException::withMessages([
+                'check_in_duration' => ['Check-in is not open yet.'],
+            ]);
+        }
+
+        if (now()->greaterThanOrEqualTo($tournament->starts_at)) {
+            throw ValidationException::withMessages([
+                'starts_at' => ['Check-in is closed because the tournament has already started.'],
             ]);
         }
     }

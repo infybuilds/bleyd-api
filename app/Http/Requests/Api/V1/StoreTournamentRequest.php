@@ -40,6 +40,7 @@ class StoreTournamentRequest extends FormRequest
             'summary' => ['nullable', 'string', 'max:255'],
             'description' => ['nullable', 'string'],
             'banner_path' => ['nullable', 'string', 'max:255'],
+            'banner' => ['sometimes', 'file', 'image', 'max:5120'],
             'status' => [
                 'nullable',
                 Rule::in([

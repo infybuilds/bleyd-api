@@ -11,6 +11,8 @@ use App\Models\TournamentRegistration;
 use App\Models\TournamentType;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
@@ -120,6 +122,38 @@ class TournamentApiTest extends TestCase
         ]);
     }
 
+    public function test_organizer_can_create_tournament_with_banner_upload(): void
+    {
+        Storage::fake('public');
+
+        $user = $this->createActiveOrganizer();
+        Sanctum::actingAs($user);
+
+        $category = TournamentCategory::query()->create(['name' => 'Open', 'status' => 'active']);
+        $type = TournamentType::query()->create(['name' => 'Official']);
+        $format = TournamentFormat::query()->create(['name' => 'Swiss']);
+        $banner = UploadedFile::fake()->image('banner.jpg', 1200, 600);
+
+        $response = $this->post('/api/v1/tournaments', [
+            'category_id' => $category->id,
+            'type_id' => $type->id,
+            'format_id' => $format->id,
+            'title' => 'Banner Cup',
+            'banner' => $banner,
+        ], [
+            'Accept' => 'application/json',
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.title', 'Banner Cup');
+
+        $bannerPath = $response->json('data.banner_path');
+        $this->assertIsString($bannerPath);
+        $this->assertNotSame('', trim((string) $bannerPath));
+        Storage::disk('public')->assertExists((string) $bannerPath);
+        $response->assertJsonPath('data.banner_url', Storage::disk('public')->url((string) $bannerPath));
+    }
+
     public function test_authenticated_user_can_update_and_delete_tournament(): void
     {
         $user = $this->createActiveOrganizer();
@@ -152,6 +186,34 @@ class TournamentApiTest extends TestCase
         $this->assertDatabaseMissing('tournaments', [
             'id' => $tournament->id,
         ]);
+    }
+
+    public function test_organizer_can_remove_existing_tournament_banner(): void
+    {
+        Storage::fake('public');
+
+        $user = $this->createActiveOrganizer();
+        Sanctum::actingAs($user);
+
+        $oldBannerPath = 'tournament-banners/legacy/banner.jpg';
+        Storage::disk('public')->put($oldBannerPath, 'legacy');
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $user->id,
+            'title' => 'Banner Remove Cup',
+            'status' => 'draft',
+            'banner_path' => $oldBannerPath,
+        ]);
+
+        $response = $this->patchJson("/api/v1/tournaments/{$tournament->id}", [
+            'remove_banner' => true,
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.banner_path', null)
+            ->assertJsonPath('data.banner_url', null);
+
+        Storage::disk('public')->assertMissing($oldBannerPath);
     }
 
     public function test_tournament_validation_and_resource_shape_are_stable(): void
@@ -310,8 +372,47 @@ class TournamentApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.registration.require_check_in', true)
             ->assertJsonPath('data.registration.check_in_admin_only', true)
+            ->assertJsonPath('data.viewer_can_open', false)
+            ->assertJsonPath('data.viewer_requires_check_in', true)
+            ->assertJsonPath('data.viewer_waiting_for_admin_check_in', true)
             ->assertJsonPath('data.viewer_player.id', $player->id)
             ->assertJsonPath('data.viewer_player.status', 'pending');
+    }
+
+    public function test_authenticated_checked_in_viewer_receives_open_context_flags(): void
+    {
+        $organizer = User::factory()->create();
+        $viewer = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Viewer Open Context Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => true,
+            'check_in_admin_only' => false,
+            'check_in_duration' => 60,
+        ]);
+
+        TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $viewer->id,
+            'status' => 'active',
+            'checked_in_at' => now(),
+            'checked_in_by' => $viewer->id,
+        ]);
+
+        Sanctum::actingAs($viewer);
+
+        $this->getJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertOk()
+            ->assertJsonPath('data.viewer_can_open', true)
+            ->assertJsonPath('data.viewer_requires_check_in', false)
+            ->assertJsonPath('data.viewer_waiting_for_admin_check_in', false);
     }
 
     public function test_duplicate_tournament_slug_is_rejected_on_create(): void

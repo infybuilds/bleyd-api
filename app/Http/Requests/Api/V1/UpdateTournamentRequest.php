@@ -42,6 +42,8 @@ class UpdateTournamentRequest extends FormRequest
             'summary' => ['sometimes', 'nullable', 'string', 'max:255'],
             'description' => ['sometimes', 'nullable', 'string'],
             'banner_path' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'banner' => ['sometimes', 'file', 'image', 'max:5120'],
+            'remove_banner' => ['sometimes', 'boolean'],
             'status' => [
                 'sometimes',
                 Rule::in([

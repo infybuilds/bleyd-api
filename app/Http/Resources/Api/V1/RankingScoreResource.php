@@ -33,6 +33,8 @@ class RankingScoreResource extends JsonResource
                     'id' => $this->user->id,
                     'name' => $this->user->name,
                     'username' => $this->user->username,
+                    'city' => $this->user->address?->city?->name,
+                    'province' => $this->user->address?->province?->name,
                     'profile_image_path' => $this->user->profile_image_path,
                     'profile_image_url' => $this->user->profile_image_path
                         ? Storage::disk('public')->url((string) $this->user->profile_image_path)

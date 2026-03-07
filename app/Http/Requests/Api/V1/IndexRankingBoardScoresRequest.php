@@ -21,6 +21,7 @@ class IndexRankingBoardScoresRequest extends FormRequest
             'sort_by' => ['sometimes', Rule::in(['rank_position', 'points', 'last_activity_at'])],
             'sort_dir' => ['sometimes', Rule::in(['asc', 'desc'])],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'include_unranked' => ['sometimes', 'boolean'],
         ];
     }
 }

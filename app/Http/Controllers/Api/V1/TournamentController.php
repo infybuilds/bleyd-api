@@ -14,9 +14,11 @@ use App\Models\TournamentType;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 class TournamentController extends Controller
 {
@@ -76,12 +78,20 @@ class TournamentController extends Controller
         $this->ensureCanCreateTournament($user);
 
         $payload = $request->validated();
+        $bannerUpload = $request->file('banner');
+        unset($payload['banner']);
         $payload = $this->resolveTypeAndFormatIds($payload);
         $payload['organizer_user_id'] = (int) $user->id;
 
         /** @var Tournament $tournament */
-        $tournament = DB::transaction(function () use ($payload, $user): Tournament {
+        $tournament = DB::transaction(function () use ($payload, $bannerUpload, $user): Tournament {
             $created = Tournament::query()->create($payload);
+
+            if ($bannerUpload instanceof UploadedFile) {
+                $created->banner_path = $this->storeTournamentBanner($bannerUpload, (int) $created->id);
+                $created->save();
+            }
+
             $this->renewOrganizerGrant($user);
 
             return $created;
@@ -107,10 +117,31 @@ class TournamentController extends Controller
     {
         $this->ensureOrganizerOwner($request, $tournament);
 
-        $payload = $this->resolveTypeAndFormatIds($request->validated());
+        $payload = $request->validated();
+        $bannerUpload = $request->file('banner');
+        $removeBanner = $request->boolean('remove_banner');
+        $existingBannerPath = $tournament->banner_path;
+        unset($payload['banner'], $payload['remove_banner']);
+        $payload = $this->resolveTypeAndFormatIds($payload);
+
+        if ($bannerUpload instanceof UploadedFile) {
+            $payload['banner_path'] = $this->storeTournamentBanner($bannerUpload, (int) $tournament->id);
+            $removeBanner = false;
+        }
+
+        if ($removeBanner) {
+            $payload['banner_path'] = null;
+        }
 
         $tournament->fill($payload);
         $tournament->save();
+
+        if (
+            $existingBannerPath
+            && $existingBannerPath !== $tournament->banner_path
+        ) {
+            Storage::disk('public')->delete($existingBannerPath);
+        }
 
         $tournament->load(['organizerUser', 'category', 'type', 'format']);
         $tournament->loadCount('players');
@@ -221,6 +252,11 @@ class TournamentController extends Controller
         }
 
         return $normalized;
+    }
+
+    private function storeTournamentBanner(UploadedFile $file, int $tournamentId): string
+    {
+        return $file->store("tournament-banners/{$tournamentId}", 'public');
     }
 
     /**

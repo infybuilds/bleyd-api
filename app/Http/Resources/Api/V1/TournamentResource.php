@@ -4,6 +4,7 @@ namespace App\Http\Resources\Api\V1;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Facades\Storage;
 
 class TournamentResource extends JsonResource
 {
@@ -12,6 +13,39 @@ class TournamentResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        $viewer = $request->user('sanctum') ?? $request->user();
+        $isOrganizerOwner = $viewer && (int) $viewer->id === (int) $this->organizer_user_id;
+        $registration = $this->relationLoaded('registration') ? $this->registration : null;
+        $viewerPlayer = $this->relationLoaded('viewerPlayer') ? $this->viewerPlayer : null;
+
+        $viewerStatus = is_string($viewerPlayer?->status)
+            ? strtolower(trim($viewerPlayer->status))
+            : '';
+        $requiresCheckIn = (bool) ($registration?->require_check_in ?? false);
+        $checkInAdminOnly = (bool) ($registration?->check_in_admin_only ?? false);
+        $viewerCheckedIn = $viewerPlayer?->checked_in_at !== null;
+
+        $viewerCanOpen = (bool) (
+            $isOrganizerOwner
+            || (
+                $viewerStatus === 'active'
+                && (! $requiresCheckIn || $viewerCheckedIn)
+            )
+        );
+
+        $viewerRequiresCheckIn = (bool) (
+            ! $isOrganizerOwner
+            && $viewerPlayer !== null
+            && $requiresCheckIn
+            && ! $viewerCheckedIn
+        );
+
+        $viewerWaitingForAdminCheckIn = (bool) (
+            $viewerRequiresCheckIn
+            && $checkInAdminOnly
+            && in_array($viewerStatus, ['pending', 'active'], true)
+        );
+
         return [
             'id' => $this->id,
             'organizer_user_id' => $this->organizer_user_id,
@@ -24,6 +58,7 @@ class TournamentResource extends JsonResource
             'summary' => $this->summary,
             'description' => $this->description,
             'banner_path' => $this->banner_path,
+            'banner_url' => $this->bannerUrl($this->banner_path),
             'status' => $this->status,
             'starts_at' => $this->starts_at,
             'ends_at' => $this->ends_at,
@@ -47,6 +82,9 @@ class TournamentResource extends JsonResource
                     'check_in_duration' => $this->registration->check_in_duration,
                 ];
             }),
+            'viewer_can_open' => $viewerCanOpen,
+            'viewer_requires_check_in' => $viewerRequiresCheckIn,
+            'viewer_waiting_for_admin_check_in' => $viewerWaitingForAdminCheckIn,
             'viewer_player' => $this->whenLoaded('viewerPlayer', function (): ?array {
                 if (! $this->viewerPlayer) {
                     return null;
@@ -107,5 +145,14 @@ class TournamentResource extends JsonResource
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];
+    }
+
+    private function bannerUrl(?string $path): ?string
+    {
+        if (! is_string($path) || trim($path) === '') {
+            return null;
+        }
+
+        return Storage::disk('public')->url($path);
     }
 }

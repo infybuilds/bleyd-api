@@ -8,6 +8,7 @@ use App\Models\RankingScore;
 use App\Models\RankingType;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
 class RankingApiTest extends TestCase
@@ -129,6 +130,67 @@ class RankingApiTest extends TestCase
             ->assertOk()
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.source_type', 'manual_adjustment');
+    }
+
+    public function test_include_unranked_scores_can_render_new_players_with_zero_stats(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        $scoredUser = User::factory()->create();
+        $newPlayer = User::factory()->create();
+        $admin = User::factory()->create();
+
+        Role::findOrCreate('admin', 'sanctum');
+        $admin->assignRole('admin');
+
+        RankingScore::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $scoredUser->id,
+            'points' => 15,
+            'wins' => 2,
+            'losses' => 0,
+            'draws' => 0,
+            'matches_played' => 2,
+            'rank_position' => 1,
+        ]);
+
+        $response = $this->getJson(
+            "/api/v1/rankings/boards/{$board->id}/scores?sort_by=points&sort_dir=desc&include_unranked=1&per_page=100"
+        );
+
+        $response->assertOk();
+        $items = collect($response->json('data'));
+
+        $this->assertTrue($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === (int) $scoredUser->id));
+        $this->assertTrue($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === (int) $newPlayer->id));
+        $this->assertFalse($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === (int) $admin->id));
+
+        $newPlayerEntry = $items->first(fn (array $entry): bool => (int) $entry['user_id'] === (int) $newPlayer->id);
+        $this->assertNotNull($newPlayerEntry);
+        $this->assertSame(0, (int) ($newPlayerEntry['matches_played'] ?? -1));
+        $this->assertSame(0, (int) ($newPlayerEntry['wins'] ?? -1));
+        $this->assertSame(0, (int) ($newPlayerEntry['losses'] ?? -1));
+        $this->assertSame(0, (int) ($newPlayerEntry['draws'] ?? -1));
+
+        $this->assertDatabaseHas('ranking_scores', [
+            'leaderboard_id' => $board->id,
+            'user_id' => $newPlayer->id,
+            'matches_played' => 0,
+            'wins' => 0,
+            'losses' => 0,
+            'draws' => 0,
+        ]);
     }
 
     public function test_ranking_cursor_pagination_and_shape_are_stable(): void

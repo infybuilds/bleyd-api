@@ -245,8 +245,8 @@ class BattleController extends Controller
             ]);
         }
 
-        $battle->status = 'ready';
-        $battle->started_at = null;
+        $battle->status = 'ongoing';
+        $battle->started_at = now();
         $battle->result_conflict_count = 0;
         $battle->save();
         $this->refreshDuelRealtimeStateForBattle($battle);
@@ -543,8 +543,6 @@ class BattleController extends Controller
             ]);
         }
 
-        abort_if(! $isHost, Response::HTTP_FORBIDDEN, 'Only the host can end the battle.');
-
         $this->ensureBattleIsBeyondCancelWindow($battle);
 
         $battle->status = 'finalizing';
@@ -574,25 +572,11 @@ class BattleController extends Controller
         }
 
         $isReportableStatus = $battle->status === 'finalizing'
-            || (
-                $battle->status === 'invalid'
-                && (int) $battle->result_conflict_count >= self::RESULT_CONFLICT_THRESHOLD
-            );
+            || $battle->status === 'invalid';
 
         if (! $isReportableStatus) {
             throw ValidationException::withMessages([
                 'status' => ['Only ended duels in finalizing/voided state can be reported.'],
-            ]);
-        }
-
-        if ((int) $battle->result_conflict_count < self::RESULT_CONFLICT_THRESHOLD) {
-            throw ValidationException::withMessages([
-                'status' => [
-                    sprintf(
-                        'Report becomes available after %d conflicting result attempts.',
-                        self::RESULT_CONFLICT_THRESHOLD
-                    ),
-                ],
             ]);
         }
 
@@ -1113,7 +1097,7 @@ class BattleController extends Controller
                 $query->whereIn('status', ['pending', 'ready', 'ongoing', 'finalizing'])
                     ->orWhere(function ($terminalQuery) use ($recentTerminalCutoff): void {
                         $terminalQuery
-                            ->whereIn('status', ['game_over', 'invalid'])
+                            ->whereIn('status', ['game_over', 'invalid', 'reported'])
                             ->where('updated_at', '>=', $recentTerminalCutoff);
                     });
             })

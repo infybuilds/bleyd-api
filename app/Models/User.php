@@ -30,6 +30,8 @@ class User extends Authenticatable implements MustVerifyEmailContract
         'profile_image_path',
         'email',
         'password',
+        'suspended_at',
+        'suspension_reason',
     ];
 
     /**
@@ -47,8 +49,14 @@ class User extends Authenticatable implements MustVerifyEmailContract
     {
         return [
             'email_verified_at' => 'datetime',
+            'suspended_at' => 'datetime',
             'password' => 'hashed',
         ];
+    }
+
+    public function isSuspended(): bool
+    {
+        return $this->suspended_at !== null;
     }
 
     public function address(): HasOne

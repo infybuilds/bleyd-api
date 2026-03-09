@@ -39,6 +39,7 @@ class RankingScoreResource extends JsonResource
                     'profile_image_url' => $this->user->profile_image_path
                         ? Storage::disk('public')->url((string) $this->user->profile_image_path)
                         : null,
+                    'suspended_at' => $this->user->suspended_at,
                 ];
             }),
             'created_at' => $this->created_at,

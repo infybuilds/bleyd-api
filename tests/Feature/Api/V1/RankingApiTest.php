@@ -257,6 +257,55 @@ class RankingApiTest extends TestCase
             ->assertJsonValidationErrors(['sort_by']);
     }
 
+    public function test_tied_scores_are_sorted_by_registration_date_ascending(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        $userEarly = User::factory()->create();
+        $userEarly->forceFill(['created_at' => now()->subDays(2)])->save();
+
+        $userMiddle = User::factory()->create();
+        $userMiddle->forceFill(['created_at' => now()->subDay()])->save();
+
+        $userLate = User::factory()->create();
+        $userLate->forceFill(['created_at' => now()])->save();
+
+        foreach ([$userEarly, $userMiddle, $userLate] as $user) {
+            RankingScore::query()->create([
+                'leaderboard_id' => $board->id,
+                'user_id' => $user->id,
+                'points' => 0,
+                'wins' => 0,
+                'losses' => 0,
+                'draws' => 0,
+                'matches_played' => 0,
+            ]);
+        }
+
+        $response = $this->getJson(
+            "/api/v1/rankings/boards/{$board->id}/scores?sort_by=points&sort_dir=desc"
+        );
+
+        $response->assertOk();
+
+        $data = $response->json('data');
+        $this->assertCount(3, $data);
+        $this->assertSame((int) $userEarly->id, (int) $data[0]['user_id']);
+        $this->assertSame((int) $userMiddle->id, (int) $data[1]['user_id']);
+        $this->assertSame((int) $userLate->id, (int) $data[2]['user_id']);
+    }
+
     public function test_ranking_scores_are_capped_to_top_100_entries(): void
     {
         $type = RankingType::query()->create([

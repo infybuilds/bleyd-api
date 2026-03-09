@@ -2,6 +2,8 @@
 
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
+use App\Http\Controllers\Api\V1\AdminRankingScoreController;
+use App\Http\Controllers\Api\V1\AdminUserController;
 use App\Http\Controllers\Api\V1\BattleController;
 use App\Http\Controllers\Api\V1\TournamentController;
 use App\Http\Controllers\Api\V1\IncidentReportController;
@@ -53,7 +55,7 @@ Route::prefix('v1')->group(function (): void {
     Route::get('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'show']);
     Route::get('/tournaments/{tournament}/standings', [TournamentStandingsController::class, 'show']);
 
-    Route::middleware(['auth:sanctum', 'verified'])->group(function (): void {
+    Route::middleware(['auth:sanctum', 'verified', 'not_suspended'])->group(function (): void {
         Route::get('/incidents/reports', [IncidentReportController::class, 'index']);
         Route::get('/incidents/reports/{report}', [IncidentReportController::class, 'show']);
         Route::get('/incidents/reports/{report}/comments', [IncidentReportController::class, 'comments']);
@@ -77,6 +79,10 @@ Route::prefix('v1')->group(function (): void {
         Route::middleware(['role:admin,sanctum'])->group(function (): void {
             Route::get('/admin/overview', [AdminDashboardController::class, 'overview']);
             Route::get('/admin/organizer-grants', [AdminDashboardController::class, 'organizerGrants']);
+            Route::patch('/admin/rankings/scores/{score}', [AdminRankingScoreController::class, 'update']);
+            Route::delete('/admin/rankings/scores/{score}', [AdminRankingScoreController::class, 'destroy']);
+            Route::post('/admin/users/{user}/suspend', [AdminUserController::class, 'suspend']);
+            Route::post('/admin/users/{user}/unsuspend', [AdminUserController::class, 'unsuspend']);
             Route::get('/organizer-requests', [TournamentRequestController::class, 'index']);
             Route::patch('/organizer-requests/{tournamentRequest}', [TournamentRequestController::class, 'review']);
         });

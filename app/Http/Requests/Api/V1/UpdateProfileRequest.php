@@ -37,8 +37,6 @@ class UpdateProfileRequest extends FormRequest
                 'max:255',
                 Rule::unique('users', 'username')->ignore($userId),
             ],
-            'profile_image' => ['sometimes', 'file', 'image', 'max:5120'],
-            'remove_profile_image' => ['sometimes', 'boolean'],
             'region_id' => ['sometimes', 'integer', Rule::exists('regions', 'id')->where('is_active', true)],
             'province_id' => ['sometimes', 'integer', Rule::exists('provinces', 'id')->where('is_active', true)],
             'city_id' => ['sometimes', 'integer', Rule::exists('cities', 'id')->where('is_active', true)],

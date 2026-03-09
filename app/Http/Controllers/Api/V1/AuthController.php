@@ -7,17 +7,16 @@ use App\Http\Requests\Api\V1\LoginRequest;
 use App\Http\Requests\Api\V1\RegisterRequest;
 use App\Http\Requests\Api\V1\ResendVerificationRequest;
 use App\Http\Requests\Api\V1\UpdateProfileRequest;
+use App\Models\RankingScore;
 use App\Models\User;
 use App\Models\UserAddress;
 use App\Services\Auth\UserCapabilitiesService;
 use Illuminate\Auth\Events\Verified;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Spatie\Permission\Models\Role;
 
@@ -60,11 +59,6 @@ class AuthController extends Controller
             return $user;
         });
 
-        if ($request->hasFile('profile_image')) {
-            $user->profile_image_path = $this->storeProfileImage($request->file('profile_image'), (int) $user->id);
-            $user->save();
-        }
-
         $user->load(['address.region', 'address.province', 'address.city']);
         $user->sendEmailVerificationNotification();
 
@@ -89,6 +83,13 @@ class AuthController extends Controller
             throw ValidationException::withMessages([
                 'login' => ['The provided credentials are incorrect.'],
             ]);
+        }
+
+        if ($user->isSuspended()) {
+            return response()->json([
+                'message' => 'Your account has been suspended. Please contact support.',
+                'suspended' => true,
+            ], 403);
         }
 
         if (! $user->hasVerifiedEmail()) {
@@ -199,23 +200,7 @@ class AuthController extends Controller
             $user->username = trim((string) $payload['username']);
         }
 
-        $removeProfileImage = $request->boolean('remove_profile_image');
-        $existingProfileImagePath = $user->profile_image_path;
-
-        if ($request->hasFile('profile_image')) {
-            $user->profile_image_path = $this->storeProfileImage($request->file('profile_image'), (int) $user->id);
-            $removeProfileImage = false;
-        }
-
-        if ($removeProfileImage) {
-            $user->profile_image_path = null;
-        }
-
         $user->save();
-
-        if (($request->hasFile('profile_image') || $removeProfileImage) && $existingProfileImagePath) {
-            Storage::disk('public')->delete($existingProfileImagePath);
-        }
 
         $resolvedLocation = $request->resolvedLocation();
         if ($resolvedLocation !== null) {
@@ -256,6 +241,10 @@ class AuthController extends Controller
             'email_verified_at' => $user->email_verified_at,
             'roles' => $user->getRoleNames()->values()->all(),
             'capabilities' => $this->userCapabilitiesService->toArray($user),
+            'ranking_points' => (float) (RankingScore::query()
+                ->where('user_id', $user->id)
+                ->whereHas('leaderboard', fn ($q) => $q->where('is_active', true)->where('scope_level', 'global'))
+                ->sum('points') ?? 0),
             'address' => $user->address ? [
                 'region_id' => $user->address->region_id,
                 'province_id' => $user->address->province_id,
@@ -265,15 +254,6 @@ class AuthController extends Controller
                 'city' => $user->address->city?->name,
             ] : null,
         ];
-    }
-
-    private function storeProfileImage(UploadedFile $file, int $userId): string
-    {
-        $extension = $file->getClientOriginalExtension();
-        $safeExtension = $extension !== '' ? strtolower($extension) : 'jpg';
-        $filename = (string) Str::uuid().'.'.$safeExtension;
-
-        return $file->storeAs("profile-images/{$userId}", $filename, 'public');
     }
 
     private function profileImageUrl(?string $path): ?string

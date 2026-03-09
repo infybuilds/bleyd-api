@@ -25,7 +25,7 @@ class TournamentController extends Controller
     public function index(Request $request): AnonymousResourceCollection
     {
         $query = Tournament::query()
-            ->with(['organizerUser', 'category', 'type', 'format', 'registration'])
+            ->with(['organizerUser', 'category', 'type', 'format', 'registration', 'city'])
             ->withCount('players');
 
         if ($status = $request->string('status')->toString()) {

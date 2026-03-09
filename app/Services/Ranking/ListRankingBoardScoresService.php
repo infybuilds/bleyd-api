@@ -26,22 +26,27 @@ class ListRankingBoardScoresService
         }
 
         $topScoreIds = RankingScore::query()
-            ->where('leaderboard_id', $board->id)
+            ->join('users', 'users.id', '=', 'ranking_scores.user_id')
+            ->where('ranking_scores.leaderboard_id', $board->id)
             ->orderBy($sortBy, $sortDir)
-            ->orderBy('id', $sortDir)
+            ->orderBy('users.created_at', 'asc')
+            ->orderBy('ranking_scores.id', 'asc')
             ->limit(self::MAX_BOARD_SCORES)
-            ->pluck('id');
+            ->pluck('ranking_scores.id');
 
         return RankingScore::query()
-            ->where('leaderboard_id', $board->id)
+            ->join('users', 'users.id', '=', 'ranking_scores.user_id')
+            ->select('ranking_scores.*', 'users.created_at as user_created_at')
+            ->where('ranking_scores.leaderboard_id', $board->id)
             ->when(
                 $topScoreIds->isNotEmpty(),
-                fn ($query) => $query->whereIn('id', $topScoreIds->all()),
+                fn ($query) => $query->whereIn('ranking_scores.id', $topScoreIds->all()),
                 fn ($query) => $query->whereRaw('1 = 0')
             )
             ->with(['user.address.city', 'user.address.province'])
             ->orderBy($sortBy, $sortDir)
-            ->orderBy('id', $sortDir)
+            ->orderBy('users.created_at', 'asc')
+            ->orderBy('ranking_scores.id', 'asc')
             ->cursorPaginate($perPage);
     }
 

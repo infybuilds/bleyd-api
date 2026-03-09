@@ -69,6 +69,7 @@ class TournamentResource extends JsonResource
             'region_id' => $this->region_id,
             'province_id' => $this->province_id,
             'city_id' => $this->city_id,
+            'city' => $this->whenLoaded('city', fn () => ['name' => $this->city?->name]),
             'players_count' => $this->whenCounted('players'),
             'registration' => $this->whenLoaded('registration', function (): ?array {
                 if (! $this->registration) {

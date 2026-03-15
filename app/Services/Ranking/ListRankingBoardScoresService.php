@@ -25,18 +25,32 @@ class ListRankingBoardScoresService
             $this->ensureUnrankedScoresExist($board);
         }
 
+        $qualifiedSortBy = str_contains($sortBy, '.') ? $sortBy : "ranking_scores.{$sortBy}";
+
+        $applyTiebreakers = static function ($query) use ($qualifiedSortBy, $sortDir): void {
+            $query->orderBy($qualifiedSortBy, $sortDir);
+            // Always apply canonical tiebreaker chain matching recalculateBoardRanks
+            if ($qualifiedSortBy !== 'ranking_scores.points') {
+                $query->orderByDesc('ranking_scores.points');
+            }
+            $query
+                ->orderByDesc('ranking_scores.wins')
+                ->orderBy('ranking_scores.losses')
+                ->orderByDesc('ranking_scores.last_activity_at')
+                ->orderBy('users.id')
+                ->orderBy('ranking_scores.id');
+        };
+
         $topScoreIds = RankingScore::query()
             ->join('users', 'users.id', '=', 'ranking_scores.user_id')
             ->where('ranking_scores.leaderboard_id', $board->id)
-            ->orderBy($sortBy, $sortDir)
-            ->orderBy('users.created_at', 'asc')
-            ->orderBy('ranking_scores.id', 'asc')
+            ->tap($applyTiebreakers)
             ->limit(self::MAX_BOARD_SCORES)
             ->pluck('ranking_scores.id');
 
         return RankingScore::query()
             ->join('users', 'users.id', '=', 'ranking_scores.user_id')
-            ->select('ranking_scores.*', 'users.created_at as user_created_at')
+            ->select('ranking_scores.*', 'users.id as user_reg_id')
             ->where('ranking_scores.leaderboard_id', $board->id)
             ->when(
                 $topScoreIds->isNotEmpty(),
@@ -44,9 +58,7 @@ class ListRankingBoardScoresService
                 fn ($query) => $query->whereRaw('1 = 0')
             )
             ->with(['user.address.city', 'user.address.province'])
-            ->orderBy($sortBy, $sortDir)
-            ->orderBy('users.created_at', 'asc')
-            ->orderBy('ranking_scores.id', 'asc')
+            ->tap($applyTiebreakers)
             ->cursorPaginate($perPage);
     }
 

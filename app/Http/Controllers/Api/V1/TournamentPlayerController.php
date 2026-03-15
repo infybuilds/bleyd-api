@@ -203,6 +203,46 @@ class TournamentPlayerController extends Controller
         return new TournamentPlayerResource($player);
     }
 
+    public function reassignSeeds(Request $request, Tournament $tournament): AnonymousResourceCollection
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+
+        $isOrganizer = (int) $actor->id === (int) $tournament->organizer_user_id;
+        abort_if(! $isOrganizer, Response::HTTP_FORBIDDEN, 'Only organizers can reassign player seeds.');
+
+        $randomize = filter_var($request->input('randomize', false), FILTER_VALIDATE_BOOLEAN);
+
+        $players = TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->orderBy('id')
+            ->get();
+
+        if ($players->isEmpty()) {
+            return TournamentPlayerResource::collection($players);
+        }
+
+        $ids = $players->pluck('id')->toArray();
+
+        if ($randomize) {
+            shuffle($ids);
+        }
+
+        foreach ($ids as $seed => $playerId) {
+            TournamentPlayer::query()
+                ->where('id', $playerId)
+                ->update(['seed' => $seed + 1]);
+        }
+
+        $refreshed = TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->with(['user', 'category', 'checkedInByUser'])
+            ->orderBy('seed')
+            ->get();
+
+        return TournamentPlayerResource::collection($refreshed);
+    }
+
     private function resolveTournamentPlayer(Tournament $tournament, TournamentPlayer $player): TournamentPlayer
     {
         abort_if((int) $player->tournament_id !== (int) $tournament->id, Response::HTTP_NOT_FOUND);

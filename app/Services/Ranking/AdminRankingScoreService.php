@@ -25,13 +25,14 @@ class AdminRankingScoreService
     private function recalculateBoardRanks(int $leaderboardId): void
     {
         $scoreIds = RankingScore::query()
+            ->join('users', 'users.id', '=', 'ranking_scores.user_id')
             ->where('leaderboard_id', $leaderboardId)
             ->orderByDesc('points')
             ->orderByDesc('wins')
             ->orderBy('losses')
             ->orderByDesc('last_activity_at')
-            ->orderBy('id')
-            ->pluck('id')
+            ->orderBy('users.id')
+            ->pluck('ranking_scores.id')
             ->all();
 
         foreach ($scoreIds as $index => $scoreId) {

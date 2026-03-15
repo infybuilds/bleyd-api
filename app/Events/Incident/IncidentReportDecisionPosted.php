@@ -13,7 +13,8 @@ class IncidentReportDecisionPosted implements ShouldDispatchAfterCommit
         public readonly int $reportId,
         public readonly int $resolverUserId,
         public readonly string $decision,
-        public readonly ?float $penaltyPoints = null
+        public readonly ?float $penaltyPoints = null,
+        public readonly ?float $reporterPenaltyPoints = null
     )
     {
     }

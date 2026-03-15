@@ -196,10 +196,6 @@ class AuthController extends Controller
             $user->gender = (string) $payload['gender'];
         }
 
-        if (array_key_exists('username', $payload)) {
-            $user->username = trim((string) $payload['username']);
-        }
-
         $user->save();
 
         $resolvedLocation = $request->resolvedLocation();

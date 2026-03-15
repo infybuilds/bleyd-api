@@ -31,12 +31,7 @@ class UpdateProfileRequest extends FormRequest
             'first_name' => ['sometimes', 'string', 'max:100'],
             'last_name' => ['sometimes', 'string', 'max:100'],
             'gender' => ['sometimes', Rule::in(['male', 'female', 'do_not_specify'])],
-            'username' => [
-                'sometimes',
-                'string',
-                'max:255',
-                Rule::unique('users', 'username')->ignore($userId),
-            ],
+            'username' => ['prohibited'],
             'region_id' => ['sometimes', 'integer', Rule::exists('regions', 'id')->where('is_active', true)],
             'province_id' => ['sometimes', 'integer', Rule::exists('provinces', 'id')->where('is_active', true)],
             'city_id' => ['sometimes', 'integer', Rule::exists('cities', 'id')->where('is_active', true)],

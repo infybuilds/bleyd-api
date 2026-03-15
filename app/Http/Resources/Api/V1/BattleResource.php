@@ -7,8 +7,6 @@ use Illuminate\Http\Resources\Json\JsonResource;
 
 class BattleResource extends JsonResource
 {
-    private const REPORT_CONFLICT_THRESHOLD = 3;
-
     /**
      * @return array<string, mixed>
      */
@@ -40,10 +38,7 @@ class BattleResource extends JsonResource
                 : null,
             'result_conflict_count' => (int) ($this->result_conflict_count ?? 0),
             'timed_out' => $isTimedOutPreStartDuel,
-            'can_report_opponent' => (bool) (
-                in_array($this->status, ['finalizing', 'invalid'], true)
-                && (int) ($this->result_conflict_count ?? 0) >= self::REPORT_CONFLICT_THRESHOLD
-            ),
+            'can_report_opponent' => in_array($this->status, ['finalizing', 'invalid'], true),
             'user' => $this->whenLoaded('user', function (): ?array {
                 if (! $this->user) {
                     return null;

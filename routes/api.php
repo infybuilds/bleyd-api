@@ -7,8 +7,10 @@ use App\Http\Controllers\Api\V1\AdminUserController;
 use App\Http\Controllers\Api\V1\BattleController;
 use App\Http\Controllers\Api\V1\TournamentController;
 use App\Http\Controllers\Api\V1\IncidentReportController;
+use App\Http\Controllers\Api\V1\IncidentReportMessageController;
 use App\Http\Controllers\Api\V1\LocationController;
 use App\Http\Controllers\Api\V1\NotificationController;
+use App\Http\Controllers\Api\V1\PublicBladerProfileController;
 use App\Http\Controllers\Api\V1\RankingController;
 use App\Http\Controllers\Api\V1\TournamentBracketGenerationController;
 use App\Http\Controllers\Api\V1\TournamentMatchController;
@@ -31,6 +33,8 @@ Route::prefix('v1')->group(function (): void {
     Route::get('/auth/email/verify/{id}/{hash}', [AuthController::class, 'verifyEmail'])
         ->middleware(['signed', 'throttle:6,1'])
         ->name('verification.verify');
+
+    Route::get('/bladers/{user}', [PublicBladerProfileController::class, 'show']);
 
     Route::get('/rankings/types', [RankingController::class, 'types']);
     Route::get('/rankings/boards', [RankingController::class, 'boards']);
@@ -62,6 +66,8 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/incidents/reports/{report}/appeal', [IncidentReportController::class, 'appeal']);
         Route::post('/incidents/reports/{report}/admit', [IncidentReportController::class, 'admit']);
         Route::patch('/incidents/reports/{report}/decision', [IncidentReportController::class, 'decision']);
+        Route::get('/incidents/reports/{report}/messages', [IncidentReportMessageController::class, 'index']);
+        Route::post('/incidents/reports/{report}/messages', [IncidentReportMessageController::class, 'store']);
 
         Route::get('/notifications', [NotificationController::class, 'index']);
         Route::get('/notifications/unread-count', [NotificationController::class, 'unreadCount']);

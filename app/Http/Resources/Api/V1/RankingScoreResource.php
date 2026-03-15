@@ -32,6 +32,8 @@ class RankingScoreResource extends JsonResource
                 return [
                     'id' => $this->user->id,
                     'name' => $this->user->name,
+                    'first_name' => $this->user->first_name,
+                    'last_name' => $this->user->last_name,
                     'username' => $this->user->username,
                     'city' => $this->user->address?->city?->name,
                     'province' => $this->user->address?->province?->name,

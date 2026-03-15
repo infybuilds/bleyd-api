@@ -20,9 +20,10 @@ class IncidentReportResolutionService
         User $resolver,
         string $decision,
         string $note,
-        ?float $penaltyPoints = null
+        ?float $penaltyPoints = null,
+        ?float $reporterPenaltyPoints = null
     ): IncidentReport {
-        return DB::transaction(function () use ($report, $resolver, $decision, $note, $penaltyPoints): IncidentReport {
+        return DB::transaction(function () use ($report, $resolver, $decision, $note, $penaltyPoints, $reporterPenaltyPoints): IncidentReport {
             /** @var IncidentReport $lockedReport */
             $lockedReport = IncidentReport::query()
                 ->whereKey($report->id)
@@ -46,6 +47,18 @@ class IncidentReportResolutionService
                 );
             }
 
+            if (
+                $decision === 'resolved'
+                && (float) ($reporterPenaltyPoints ?? 0.0) > 0.0
+                && $lockedReport->reporter_user_id
+            ) {
+                $this->applyPenalty(
+                    reportId: (int) $lockedReport->id,
+                    userId: (int) $lockedReport->reporter_user_id,
+                    penaltyPoints: (float) $reporterPenaltyPoints
+                );
+            }
+
             $lockedReport->status = $decision;
             $lockedReport->resolved_by_user_id = (int) $resolver->id;
             $lockedReport->resolved_at = now();
@@ -55,13 +68,18 @@ class IncidentReportResolutionService
                 ? sprintf(' | penalty_points=%.2f', (float) $penaltyPoints)
                 : '';
 
+            $reporterPenaltyLabel = (float) ($reporterPenaltyPoints ?? 0.0) > 0.0
+                ? sprintf(' | reporter_penalty_points=%.2f', (float) $reporterPenaltyPoints)
+                : '';
+
             IncidentReportComment::query()->create([
                 'report_id' => (int) $lockedReport->id,
                 'author_user_id' => (int) $resolver->id,
                 'comment' => sprintf(
-                    'Decision: %s%s | %s',
+                    'Decision: %s%s%s | %s',
                     strtoupper($decision),
                     $penaltyLabel,
+                    $reporterPenaltyLabel,
                     $note
                 ),
                 'is_internal' => true,

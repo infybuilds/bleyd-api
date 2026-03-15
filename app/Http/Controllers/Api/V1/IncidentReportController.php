@@ -169,6 +169,9 @@ class IncidentReportController extends Controller
         }
 
         $admitMessage = trim((string) $request->validated('message', ''));
+
+        // Create the player's concede comment first so it appears before the
+        // internal resolution comment that resolve() appends.
         IncidentReportComment::query()->create([
             'report_id' => (int) $report->id,
             'author_user_id' => (int) $user->id,
@@ -178,17 +181,24 @@ class IncidentReportController extends Controller
             'is_internal' => false,
         ]);
 
-        $report->status = 'under_review';
-        $report->save();
+        // Close the report immediately so ensureUserIsNotReportBlocked no
+        // longer treats it as an active (open / under_review) report.
+        $resolvedReport = $this->resolutionService->resolve(
+            $report,
+            $user,
+            'closed',
+            'Player conceded: ' . ($admitMessage !== '' ? $admitMessage : 'I admit this report and accept moderator review.'),
+            null // no penalty on self-concede
+        );
+
         IncidentReportResponseSubmitted::dispatch(
-            (int) $report->id,
+            (int) $resolvedReport->id,
             (int) $user->id,
             'admit'
         );
-        $report->setAttribute('reported_user_strike_count', $this->resolveStrikeCount($report));
-        $report->load(['reporterUser', 'reportedUser', 'resolvedByUser']);
+        $resolvedReport->setAttribute('reported_user_strike_count', $this->resolveStrikeCount($resolvedReport));
 
-        return new IncidentReportResource($report);
+        return new IncidentReportResource($resolvedReport);
     }
 
     public function decision(
@@ -205,22 +215,31 @@ class IncidentReportController extends Controller
             $report->save();
         }
 
+        $penaltyTarget = (string) ($validated['penalty_target'] ?? 'reported_player');
+        $isReporterTarget = $penaltyTarget === 'reporter';
+
+        $penaltyPoints = $isReporterTarget
+            ? null
+            : (array_key_exists('penalty_points', $validated) ? (float) $validated['penalty_points'] : null);
+
+        $reporterPenaltyPoints = $isReporterTarget
+            ? (array_key_exists('reporter_penalty_points', $validated) ? (float) $validated['reporter_penalty_points'] : null)
+            : null;
+
         $resolved = $this->resolutionService->resolve(
             report: $report,
             resolver: $user,
             decision: (string) $validated['decision'],
             note: (string) $validated['decision_note'],
-            penaltyPoints: array_key_exists('penalty_points', $validated)
-                ? (float) $validated['penalty_points']
-                : null
+            penaltyPoints: $penaltyPoints,
+            reporterPenaltyPoints: $reporterPenaltyPoints
         );
         IncidentReportDecisionPosted::dispatch(
             (int) $resolved->id,
             (int) $user->id,
             (string) $validated['decision'],
-            array_key_exists('penalty_points', $validated)
-                ? (float) $validated['penalty_points']
-                : null
+            $penaltyPoints,
+            $reporterPenaltyPoints
         );
 
         $resolved->setAttribute('reported_user_strike_count', $this->resolveStrikeCount($resolved));

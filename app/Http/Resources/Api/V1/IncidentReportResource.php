@@ -71,6 +71,7 @@ class IncidentReportResource extends JsonResource
                     'username' => $this->resolvedByUser->username,
                 ];
             }),
+            'can_chat' => in_array($this->status, ['open', 'under_review']),
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];

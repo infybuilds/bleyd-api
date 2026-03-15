@@ -32,7 +32,6 @@ class BattleController extends Controller
     private const PENDING_CHALLENGE_TTL_SECONDS = 60;
     private const READY_DUEL_TTL_SECONDS = 60;
     private const UNRESOLVED_FINALIZING_TTL_SECONDS = 1800;
-    private const RESULT_CONFLICT_THRESHOLD = 3;
     private const DUEL_CURRENT_CACHE_TTL_SECONDS = 15;
     private const DUEL_EXPIRY_MAINTENANCE_INTERVAL_SECONDS = 30;
     private const DUEL_STREAM_VERSION_TTL_SECONDS = 21600;
@@ -52,6 +51,7 @@ class BattleController extends Controller
         abort_if(! $user, Response::HTTP_UNAUTHORIZED);
 
         $this->ensureUserCanBattle($user);
+        $this->ensureUserIsNotReportBlocked($user);
 
         $token = $this->inviteTokens->issueFor($user);
 
@@ -69,6 +69,7 @@ class BattleController extends Controller
         $challenger = $request->user();
         abort_if(! $challenger, Response::HTTP_UNAUTHORIZED);
         $this->ensureUserCanBattle($challenger);
+        $this->ensureUserIsNotReportBlocked($challenger);
 
         $target = $this->resolveTargetUser($request);
         $this->ensureUserCanBattle($target);
@@ -121,8 +122,12 @@ class BattleController extends Controller
         $this->ensureUserCanBattle($user);
         $this->runDuelExpiryMaintenanceForUsers([(int) $user->id]);
 
+        [$hasOpenReport, $openReportId] = $this->resolveOpenReportBlock($user);
+
         return response()->json([
             'data' => $this->resolveCurrentBattlePayload($user),
+            'has_open_report' => $hasOpenReport,
+            'open_report_id' => $openReportId,
         ]);
     }
 
@@ -345,35 +350,12 @@ class BattleController extends Controller
                 $battle->winner_validated = false;
                 $battle->challenger_validated = false;
                 $battle->result_conflict_count = (int) $battle->result_conflict_count + 1;
-                $attemptsLeft = max(0, self::RESULT_CONFLICT_THRESHOLD - (int) $battle->result_conflict_count);
-
-                if ($attemptsLeft === 0) {
-                    $battle->status = 'invalid';
-                    $battle->ended_at = now();
-                    $battle->save();
-                    $this->refreshDuelRealtimeStateForBattle($battle);
-
-                    throw ValidationException::withMessages([
-                        'result' => ['This duel has been voided.'],
-                        'attempts_left' => ['0'],
-                        'result_conflict_count' => [(string) $battle->result_conflict_count],
-                        'can_report_opponent' => ['0'],
-                    ]);
-                }
-
                 $battle->status = 'finalizing';
                 $battle->save();
                 $this->refreshDuelRealtimeStateForBattle($battle);
 
                 throw ValidationException::withMessages([
-                    'result' => [sprintf(
-                        'You both chose %s. Attempts left: %d.',
-                        strtoupper((string) $request->validated('result')),
-                        $attemptsLeft
-                    )],
-                    'attempts_left' => [(string) $attemptsLeft],
-                    'result_conflict_count' => [(string) $battle->result_conflict_count],
-                    'can_report_opponent' => ['0'],
+                    'result' => ['You and your opponent submitted conflicting results. Resubmit or report the duel.'],
                 ]);
             }
         } else {
@@ -655,6 +637,38 @@ class BattleController extends Controller
         if ($user->hasAnyRole(['admin', 'moderator'])) {
             abort(Response::HTTP_FORBIDDEN, 'This role cannot initiate or participate in player battles.');
         }
+    }
+
+    private function ensureUserIsNotReportBlocked(User $user): void
+    {
+        $openReport = IncidentReport::query()
+            ->where('reported_user_id', $user->id)
+            ->whereIn('status', ['open', 'under_review'])
+            ->where('source_type', 'battle')
+            ->orderByDesc('id')
+            ->first();
+
+        if ($openReport) {
+            throw ValidationException::withMessages([
+                'duel' => ['You have an open report. Appeal or concede before starting a new duel.'],
+                'open_report_id' => [(string) $openReport->id],
+            ]);
+        }
+    }
+
+    /**
+     * @return array{bool, int|null}
+     */
+    private function resolveOpenReportBlock(User $user): array
+    {
+        $openReport = IncidentReport::query()
+            ->where('reported_user_id', $user->id)
+            ->whereIn('status', ['open', 'under_review'])
+            ->where('source_type', 'battle')
+            ->orderByDesc('id')
+            ->first();
+
+        return [$openReport !== null, $openReport ? (int) $openReport->id : null];
     }
 
     private function ensureUserIsBattleParticipant(Battle $battle, User $user): void
@@ -1033,12 +1047,15 @@ class BattleController extends Controller
     private function buildDuelStreamPayload(User $user): array
     {
         $battlePayload = $this->resolveCurrentBattlePayload($user);
+        [$hasOpenReport, $openReportId] = $this->resolveOpenReportBlock($user);
 
         return [
             'duel_id' => $battlePayload['id'] ?? null,
             'status' => $battlePayload['status'] ?? null,
             'server_time' => now()->toIso8601String(),
             'data' => $battlePayload,
+            'has_open_report' => $hasOpenReport,
+            'open_report_id' => $openReportId,
         ];
     }
 

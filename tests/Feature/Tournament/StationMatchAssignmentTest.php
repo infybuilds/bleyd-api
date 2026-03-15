@@ -184,10 +184,10 @@ class StationMatchAssignmentTest extends TournamentFlowTestCase
         $response2->assertJsonPath('data.station_id', $station2->id);
     }
 
-    public function test_same_station_can_receive_multiple_match_assignments(): void
+    public function test_same_station_cannot_receive_multiple_active_match_assignments(): void
     {
-        // No occupancy constraint in controller — multiple assignments to same station are allowed.
-        // This test documents the current behavior (not an assertion of correct design).
+        // Occupancy constraint: assigning a second pending/ongoing match to a station that
+        // already has an active match returns 422 with a station_id validation error.
 
         [$organizer, $tournament, $match1] = $this->makeStartedTournamentWithMatch();
 
@@ -205,21 +205,27 @@ class StationMatchAssignmentTest extends TournamentFlowTestCase
 
         Sanctum::actingAs($organizer);
 
+        // First assignment — must succeed.
         $response1 = $this->patchJson(
             "/api/v1/tournaments/{$tournament->id}/matches/{$match1->id}",
             ['station_id' => $station->id]
         );
         $response1->assertOk();
 
+        // Second assignment to the same station while match1 is still pending — must be rejected.
         $response2 = $this->patchJson(
             "/api/v1/tournaments/{$tournament->id}/matches/{$match2->id}",
             ['station_id' => $station->id]
         );
-        $response2->assertOk();
+        $response2->assertUnprocessable();
+        $response2->assertJsonValidationErrors(['station_id']);
+        $this->assertStringContainsString(
+            'Station already has an active match assigned.',
+            $response2->json('errors.station_id.0')
+        );
 
-        // Both matches now point to the same station — no 409 or 422 enforced.
-        $this->assertEquals($station->id, $match1->fresh()->station_id);
-        $this->assertEquals($station->id, $match2->fresh()->station_id);
+        // match2 must not have been updated.
+        $this->assertNull($match2->fresh()->station_id);
     }
 
     // -------------------------------------------------------------------------
@@ -262,13 +268,11 @@ class StationMatchAssignmentTest extends TournamentFlowTestCase
         $response->assertJsonValidationErrors(['station_id']);
     }
 
-    public function test_cross_tournament_station_assignment_documents_gap(): void
+    public function test_cross_tournament_station_assignment_is_rejected(): void
     {
-        // Controller gap: station_id validation uses exists:tournament_stations,id without
-        // a tournament-scope check. A station from Tournament B can be assigned to a match
-        // in Tournament A as long as both exist. Backlog: add
-        // Rule::exists('tournament_stations')->where('tournament_id', $tournament->id)
-        // to UpdateTournamentMatchRequest.
+        // station_id validation is now scoped to the route tournament via
+        // Rule::exists('tournament_stations', 'id')->where('tournament_id', $tournament->id).
+        // A station from Tournament B must be rejected with 422 when assigning to a match in Tournament A.
 
         [$organizer1, $tournament1, $matchFromT1] = $this->makeStartedTournamentWithMatch();
 
@@ -285,15 +289,15 @@ class StationMatchAssignmentTest extends TournamentFlowTestCase
 
         Sanctum::actingAs($organizer1);
 
-        // The validation only checks `exists:tournament_stations,id` — not tournament ownership.
-        // This assignment succeeds (200) even though the station belongs to a different tournament.
         $response = $this->patchJson(
             "/api/v1/tournaments/{$tournament1->id}/matches/{$matchFromT1->id}",
             ['station_id' => $stationFromT2->id]
         );
 
-        // Document actual (broken) behavior — this should ideally be 422.
-        $response->assertOk();
-        $response->assertJsonPath('data.station_id', $stationFromT2->id);
+        $response->assertUnprocessable();
+        $response->assertJsonValidationErrors(['station_id']);
+
+        // match must not have been updated with the foreign station.
+        $this->assertNull($matchFromT1->fresh()->station_id);
     }
 }

@@ -45,6 +45,8 @@ class TournamentStationController extends Controller
             ...$request->validated(),
         ]);
 
+        $station->refresh();
+
         return (new TournamentStationResource($station))
             ->response()
             ->setStatusCode(Response::HTTP_CREATED);

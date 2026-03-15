@@ -25,9 +25,7 @@ class StationCrudTest extends TournamentFlowTestCase
 
         $response->assertCreated();
         $response->assertJsonPath('data.name', 'Table 1');
-        // DB default for is_active is true, but the Eloquent model returned by create() reflects
-        // the PHP-side value (null) before the DB default is applied. The resource casts null
-        // to null (boolean cast of null stays null). Assert the id and tournament_id instead.
+        $response->assertJsonPath('data.is_active', true);
         $response->assertJsonPath('data.tournament_id', $tournament->id);
         $this->assertDatabaseHas('tournament_stations', [
             'name'          => 'Table 1',

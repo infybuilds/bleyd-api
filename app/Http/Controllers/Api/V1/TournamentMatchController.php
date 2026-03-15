@@ -82,6 +82,20 @@ class TournamentMatchController extends Controller
             ]);
         }
 
+        if (isset($payload['station_id']) && $payload['station_id'] !== null) {
+            $occupied = TournamentMatch::query()
+                ->where('station_id', (int) $payload['station_id'])
+                ->whereIn('status', ['pending', 'ongoing'])
+                ->where('id', '!=', $match->id)
+                ->exists();
+
+            if ($occupied) {
+                throw ValidationException::withMessages([
+                    'station_id' => ['Station already has an active match assigned.'],
+                ]);
+            }
+        }
+
         if (isset($payload['status'])) {
             $this->assertMatchStatusTransitionAllowed($match->status, (string) $payload['status']);
         }

@@ -19,7 +19,7 @@ class UpdateTournamentMatchRequest extends FormRequest
     {
         return [
             'round_id' => ['sometimes', 'nullable', 'integer', 'exists:tournament_rounds,id'],
-            'station_id' => ['sometimes', 'nullable', 'integer', 'exists:tournament_stations,id'],
+            'station_id' => ['sometimes', 'nullable', 'integer', Rule::exists('tournament_stations', 'id')->where('tournament_id', $this->route('tournament')->id)],
             'participant1_id' => ['sometimes', 'nullable', 'integer', 'exists:tournament_players,id'],
             'participant2_id' => ['sometimes', 'nullable', 'integer', 'exists:tournament_players,id'],
             'scheduled_at' => ['sometimes', 'nullable', 'date'],

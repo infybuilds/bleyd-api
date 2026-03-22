@@ -2,6 +2,8 @@
 
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
+use App\Http\Controllers\Api\V1\ChildProfileController;
+use App\Http\Controllers\Api\V1\ParentRequestController;
 use App\Http\Controllers\Api\V1\AdminRankingScoreController;
 use App\Http\Controllers\Api\V1\AdminUserController;
 use App\Http\Controllers\Api\V1\BattleController;
@@ -34,7 +36,7 @@ Route::prefix('v1')->group(function (): void {
         ->middleware(['signed', 'throttle:6,1'])
         ->name('verification.verify');
 
-    Route::get('/bladers/{user}', [PublicBladerProfileController::class, 'show']);
+    Route::get('/bladers/{playerProfile}', [PublicBladerProfileController::class, 'show']);
 
     Route::get('/rankings/types', [RankingController::class, 'types']);
     Route::get('/rankings/boards', [RankingController::class, 'boards']);
@@ -81,6 +83,8 @@ Route::prefix('v1')->group(function (): void {
 
         Route::post('/organizer-requests', [TournamentRequestController::class, 'store']);
         Route::delete('/organizer-requests/{tournamentRequest}', [TournamentRequestController::class, 'cancel']);
+        Route::post('/parent-requests', [ParentRequestController::class, 'store']);
+        Route::delete('/parent-requests/{parentRequest}', [ParentRequestController::class, 'cancel']);
 
         Route::middleware(['role:admin,sanctum'])->group(function (): void {
             Route::get('/admin/overview', [AdminDashboardController::class, 'overview']);
@@ -91,6 +95,19 @@ Route::prefix('v1')->group(function (): void {
             Route::post('/admin/users/{user}/unsuspend', [AdminUserController::class, 'unsuspend']);
             Route::get('/organizer-requests', [TournamentRequestController::class, 'index']);
             Route::patch('/organizer-requests/{tournamentRequest}', [TournamentRequestController::class, 'review']);
+        });
+
+        Route::middleware(['role:admin|moderator,sanctum'])->group(function (): void {
+            Route::get('/parent-requests', [ParentRequestController::class, 'index']);
+            Route::patch('/parent-requests/{parentRequest}', [ParentRequestController::class, 'review']);
+        });
+
+        Route::middleware(['role:parent,sanctum'])->group(function (): void {
+            Route::get('/parent/children', [ChildProfileController::class, 'index']);
+            Route::post('/parent/children', [ChildProfileController::class, 'store']);
+            Route::get('/parent/children/{childProfile}', [ChildProfileController::class, 'show']);
+            Route::patch('/parent/children/{childProfile}', [ChildProfileController::class, 'update']);
+            Route::delete('/parent/children/{childProfile}', [ChildProfileController::class, 'destroy']);
         });
 
         Route::get('/duels/invite', [BattleController::class, 'invite']);

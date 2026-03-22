@@ -19,7 +19,7 @@ class IndexRankingBoardHistoryRequest extends FormRequest
     {
         return [
             'source_type' => ['sometimes', Rule::in(['battle', 'tournament_match', 'tournament_result', 'manual_adjustment'])],
-            'user_id' => ['sometimes', 'integer', 'exists:users,id'],
+            'user_id' => ['sometimes', 'integer', 'exists:player_profiles,id'],
             'from' => ['sometimes', 'date'],
             'to' => ['sometimes', 'date', 'after_or_equal:from'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],

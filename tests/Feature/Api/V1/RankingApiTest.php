@@ -7,6 +7,7 @@ use App\Models\RankingHistory;
 use App\Models\RankingScore;
 use App\Models\RankingType;
 use App\Models\User;
+use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
@@ -72,10 +73,13 @@ class RankingApiTest extends TestCase
 
         $userA = User::factory()->create();
         $userB = User::factory()->create();
+        $userAProfileId = $this->ensureAccountProfileId($userA);
+        $userBProfileId = $this->ensureAccountProfileId($userB);
 
         RankingScore::query()->create([
             'leaderboard_id' => $board->id,
             'user_id' => $userA->id,
+            'player_profile_id' => $userAProfileId,
             'points' => 120.5,
             'wins' => 12,
             'losses' => 1,
@@ -87,6 +91,7 @@ class RankingApiTest extends TestCase
         RankingScore::query()->create([
             'leaderboard_id' => $board->id,
             'user_id' => $userB->id,
+            'player_profile_id' => $userBProfileId,
             'points' => 75.25,
             'wins' => 7,
             'losses' => 4,
@@ -98,6 +103,7 @@ class RankingApiTest extends TestCase
         RankingHistory::query()->create([
             'leaderboard_id' => $board->id,
             'user_id' => $userA->id,
+            'player_profile_id' => $userAProfileId,
             'source_type' => 'manual_adjustment',
             'source_id' => 1001,
             'points_delta' => 20.5,
@@ -108,6 +114,7 @@ class RankingApiTest extends TestCase
         RankingHistory::query()->create([
             'leaderboard_id' => $board->id,
             'user_id' => $userB->id,
+            'player_profile_id' => $userBProfileId,
             'source_type' => 'battle',
             'source_id' => 1002,
             'points_delta' => 5,
@@ -122,7 +129,7 @@ class RankingApiTest extends TestCase
 
         $this->getJson("/api/v1/rankings/boards/{$board->id}/scores?sort_by=points&sort_dir=desc")
             ->assertOk()
-            ->assertJsonPath('data.0.user_id', $userA->id)
+            ->assertJsonPath('data.0.user_id', $userAProfileId)
             ->assertJsonPath('data.0.rank_position', 1)
             ->assertJsonPath('data.0.user.profile_image_url', null);
 
@@ -150,6 +157,9 @@ class RankingApiTest extends TestCase
         $scoredUser = User::factory()->create();
         $newPlayer = User::factory()->create();
         $admin = User::factory()->create();
+        $scoredUserProfileId = $this->ensureAccountProfileId($scoredUser);
+        $newPlayerProfileId = $this->ensureAccountProfileId($newPlayer);
+        $adminProfileId = $this->ensureAccountProfileId($admin);
 
         Role::findOrCreate('admin', 'sanctum');
         $admin->assignRole('admin');
@@ -157,6 +167,7 @@ class RankingApiTest extends TestCase
         RankingScore::query()->create([
             'leaderboard_id' => $board->id,
             'user_id' => $scoredUser->id,
+            'player_profile_id' => $scoredUserProfileId,
             'points' => 15,
             'wins' => 2,
             'losses' => 0,
@@ -172,11 +183,11 @@ class RankingApiTest extends TestCase
         $response->assertOk();
         $items = collect($response->json('data'));
 
-        $this->assertTrue($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === (int) $scoredUser->id));
-        $this->assertTrue($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === (int) $newPlayer->id));
-        $this->assertFalse($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === (int) $admin->id));
+        $this->assertTrue($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === $scoredUserProfileId));
+        $this->assertTrue($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === $newPlayerProfileId));
+        $this->assertFalse($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === $adminProfileId));
 
-        $newPlayerEntry = $items->first(fn (array $entry): bool => (int) $entry['user_id'] === (int) $newPlayer->id);
+        $newPlayerEntry = $items->first(fn (array $entry): bool => (int) $entry['user_id'] === $newPlayerProfileId);
         $this->assertNotNull($newPlayerEntry);
         $this->assertSame(0, (int) ($newPlayerEntry['matches_played'] ?? -1));
         $this->assertSame(0, (int) ($newPlayerEntry['wins'] ?? -1));
@@ -185,7 +196,7 @@ class RankingApiTest extends TestCase
 
         $this->assertDatabaseHas('ranking_scores', [
             'leaderboard_id' => $board->id,
-            'user_id' => $newPlayer->id,
+            'player_profile_id' => $newPlayerProfileId,
             'matches_played' => 0,
             'wins' => 0,
             'losses' => 0,
@@ -274,17 +285,25 @@ class RankingApiTest extends TestCase
 
         $userEarly = User::factory()->create();
         $userEarly->forceFill(['created_at' => now()->subDays(2)])->save();
+        $userEarlyProfileId = $this->ensureAccountProfileId($userEarly);
 
         $userMiddle = User::factory()->create();
         $userMiddle->forceFill(['created_at' => now()->subDay()])->save();
+        $userMiddleProfileId = $this->ensureAccountProfileId($userMiddle);
 
         $userLate = User::factory()->create();
         $userLate->forceFill(['created_at' => now()])->save();
+        $userLateProfileId = $this->ensureAccountProfileId($userLate);
 
-        foreach ([$userEarly, $userMiddle, $userLate] as $user) {
+        foreach ([
+            [$userEarly, $userEarlyProfileId],
+            [$userMiddle, $userMiddleProfileId],
+            [$userLate, $userLateProfileId],
+        ] as [$user, $profileId]) {
             RankingScore::query()->create([
                 'leaderboard_id' => $board->id,
                 'user_id' => $user->id,
+                'player_profile_id' => $profileId,
                 'points' => 0,
                 'wins' => 0,
                 'losses' => 0,
@@ -301,9 +320,9 @@ class RankingApiTest extends TestCase
 
         $data = $response->json('data');
         $this->assertCount(3, $data);
-        $this->assertSame((int) $userEarly->id, (int) $data[0]['user_id']);
-        $this->assertSame((int) $userMiddle->id, (int) $data[1]['user_id']);
-        $this->assertSame((int) $userLate->id, (int) $data[2]['user_id']);
+        $this->assertSame($userEarlyProfileId, (int) $data[0]['user_id']);
+        $this->assertSame($userMiddleProfileId, (int) $data[1]['user_id']);
+        $this->assertSame($userLateProfileId, (int) $data[2]['user_id']);
     }
 
     public function test_ranking_scores_are_capped_to_top_100_entries(): void
@@ -327,6 +346,7 @@ class RankingApiTest extends TestCase
             RankingScore::query()->create([
                 'leaderboard_id' => $board->id,
                 'user_id' => $user->id,
+                'player_profile_id' => $this->ensureAccountProfileId($user),
                 'points' => 120 - $index,
                 'wins' => 120 - $index,
                 'losses' => 0,
@@ -349,5 +369,12 @@ class RankingApiTest extends TestCase
         $payload = $response->json();
         $nextUrl = $payload['next_page_url'] ?? ($payload['links']['next'] ?? null);
         $this->assertNull($nextUrl);
+    }
+
+    private function ensureAccountProfileId(User $user): int
+    {
+        return (int) app(PlayerProfileSyncService::class)
+            ->ensureAccountProfileFor($user)
+            ->id;
     }
 }

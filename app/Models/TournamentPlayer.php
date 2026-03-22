@@ -38,6 +38,11 @@ class TournamentPlayer extends Model
         return $this->belongsTo(User::class);
     }
 
+    public function playerProfile(): BelongsTo
+    {
+        return $this->belongsTo(PlayerProfile::class, 'player_profile_id');
+    }
+
     public function category(): BelongsTo
     {
         return $this->belongsTo(TournamentCategory::class, 'category_id');

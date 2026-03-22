@@ -254,6 +254,65 @@ class TournamentPlayerApiTest extends TestCase
             ->assertJsonValidationErrors(['user_id']);
     }
 
+    public function test_user_cannot_join_tournament_when_it_is_ongoing(): void
+    {
+        $organizer = User::factory()->create();
+        $joiner = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Ongoing Locked Cup',
+            'status' => 'ongoing',
+            'starts_at' => now()->addHour(),
+        ]);
+
+        Sanctum::actingAs($joiner);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['status']);
+    }
+
+    public function test_user_cannot_join_tournament_when_it_has_started_even_if_status_is_registration_open(): void
+    {
+        $organizer = User::factory()->create();
+        $joiner = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Started Locked Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->subMinute(),
+        ]);
+
+        Sanctum::actingAs($joiner);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['starts_at']);
+    }
+
+    public function test_user_cannot_join_tournament_when_it_is_completed(): void
+    {
+        $organizer = User::factory()->create();
+        $joiner = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Completed Locked Cup',
+            'status' => 'completed',
+        ]);
+
+        Sanctum::actingAs($joiner);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['status']);
+    }
+
     public function test_non_organizer_cannot_add_other_user_to_tournament_players(): void
     {
         $organizer = User::factory()->create();

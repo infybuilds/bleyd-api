@@ -100,12 +100,11 @@ class TournamentRegistrationApiTest extends TestCase
             ->assertJsonPath('data.require_payment', true);
 
         $updateResponse = $this->patchJson("/api/v1/tournaments/{$tournament->id}/registrations", [
-            'fee_amount' => 75,
             'require_check_in' => true,
         ]);
 
         $updateResponse->assertOk()
-            ->assertJsonPath('data.fee_amount', '75.00')
+            ->assertJsonPath('data.fee_amount', '50.00')
             ->assertJsonPath('data.require_check_in', true);
 
         $this->assertDatabaseHas('tournament_registrations', [
@@ -114,6 +113,42 @@ class TournamentRegistrationApiTest extends TestCase
             'fee_type' => 'paid',
             'require_payment' => 1,
             'require_check_in' => 1,
+        ]);
+    }
+
+    public function test_organizer_cannot_change_registration_fee_settings_after_creation(): void
+    {
+        $organizer = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Locked Fee Cup',
+            'status' => 'draft',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'fee_type' => 'paid',
+            'fee_amount' => 50,
+            'require_payment' => true,
+        ]);
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->patchJson("/api/v1/tournaments/{$tournament->id}/registrations", [
+            'fee_type' => 'free',
+            'fee_amount' => 0,
+            'require_payment' => false,
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['fee_type', 'fee_amount', 'require_payment']);
+
+        $this->assertDatabaseHas('tournament_registrations', [
+            'tournament_id' => $tournament->id,
+            'fee_type' => 'paid',
+            'require_payment' => 1,
         ]);
     }
 

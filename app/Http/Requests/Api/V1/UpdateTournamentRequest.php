@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Api\V1;
 
+use App\Models\Tournament;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -65,5 +66,27 @@ class UpdateTournamentRequest extends FormRequest
             'province_id' => ['sometimes', 'nullable', 'integer', 'exists:provinces,id'],
             'city_id' => ['sometimes', 'nullable', 'integer', 'exists:cities,id'],
         ];
+    }
+
+    public function withValidator($validator): void
+    {
+        $validator->after(function ($validator): void {
+            $tournament = $this->route('tournament');
+
+            if (! $tournament instanceof Tournament) {
+                return;
+            }
+
+            foreach (['type_id', 'type_name', 'format_id', 'format_name'] as $field) {
+                if (! $this->exists($field)) {
+                    continue;
+                }
+
+                $validator->errors()->add(
+                    $field,
+                    'Tournament format can only be set during creation.'
+                );
+            }
+        });
     }
 }

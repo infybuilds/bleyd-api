@@ -3,11 +3,11 @@
 namespace App\Services\Battle;
 
 use App\Models\Battle;
+use App\Models\PlayerProfile;
 use App\Models\RankingBoard;
 use App\Models\RankingHistory;
 use App\Models\RankingScore;
 use App\Models\RankingType;
-use App\Models\UserAddress;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -28,16 +28,16 @@ class BattleFinalizationService
 
             if (
                 $lockedBattle->status !== 'finalizing'
-                || ! $lockedBattle->winner_user_id
-                || ! $lockedBattle->loser_user_id
+                || ! $lockedBattle->winner_profile_id
+                || ! $lockedBattle->loser_profile_id
                 || ! $lockedBattle->winner_validated
                 || ! $lockedBattle->challenger_validated
             ) {
                 return $lockedBattle;
             }
 
-            $winnerId = (int) $lockedBattle->winner_user_id;
-            $loserId = (int) $lockedBattle->loser_user_id;
+            $winnerId = (int) $lockedBattle->winner_profile_id;
+            $loserId = (int) $lockedBattle->loser_profile_id;
             $ruleset = $this->ensureDuelRankingRuleset();
             $winnerStreakBefore = $this->resolveCurrentWinStreak((int) $ruleset->id, $winnerId);
             $winnerDelta = $this->winnerPointsDelta($winnerStreakBefore);
@@ -45,15 +45,15 @@ class BattleFinalizationService
             $winnerStreakAfter = $winnerStreakBefore + 1;
             $occurredAt = now();
 
-            $winnerBoards = $this->boardsForUser((int) $ruleset->id, $winnerId);
-            $loserBoards = $this->boardsForUser((int) $ruleset->id, $loserId);
+            $winnerBoards = $this->boardsForProfile((int) $ruleset->id, $winnerId);
+            $loserBoards = $this->boardsForProfile((int) $ruleset->id, $loserId);
 
             $touchedBoardIds = [];
 
             foreach ($winnerBoards as $board) {
                 $this->applyRankingDelta(
                     leaderboardId: (int) $board->id,
-                    userId: $winnerId,
+                    playerProfileId: $winnerId,
                     pointsDelta: $winnerDelta,
                     isWin: true,
                     battleId: (int) $lockedBattle->id,
@@ -67,7 +67,7 @@ class BattleFinalizationService
             foreach ($loserBoards as $board) {
                 $this->applyRankingDelta(
                     leaderboardId: (int) $board->id,
-                    userId: $loserId,
+                    playerProfileId: $loserId,
                     pointsDelta: $loserDelta,
                     isWin: false,
                     battleId: (int) $lockedBattle->id,
@@ -100,7 +100,7 @@ class BattleFinalizationService
         };
     }
 
-    private function resolveCurrentWinStreak(int $rulesetId, int $userId): int
+    private function resolveCurrentWinStreak(int $rulesetId, int $playerProfileId): int
     {
         $globalBoardId = RankingBoard::query()
             ->where('ruleset_id', $rulesetId)
@@ -113,7 +113,7 @@ class BattleFinalizationService
 
         $current = RankingScore::query()
             ->where('leaderboard_id', (int) $globalBoardId)
-            ->where('user_id', $userId)
+            ->where('player_profile_id', $playerProfileId)
             ->lockForUpdate()
             ->value('win_streak');
 
@@ -154,10 +154,10 @@ class BattleFinalizationService
     /**
      * @return Collection<int, RankingBoard>
      */
-    private function boardsForUser(int $rulesetId, int $userId): Collection
+    private function boardsForProfile(int $rulesetId, int $playerProfileId): Collection
     {
-        /** @var UserAddress|null $address */
-        $address = UserAddress::query()->where('user_id', $userId)->first();
+        /** @var PlayerProfile|null $profile */
+        $profile = PlayerProfile::query()->find($playerProfileId);
 
         /** @var Collection<int, RankingBoard> $boards */
         $boards = RankingBoard::query()
@@ -165,12 +165,12 @@ class BattleFinalizationService
             ->where('is_active', true)
             ->get();
 
-        return $boards->filter(function (RankingBoard $board) use ($address): bool {
+        return $boards->filter(function (RankingBoard $board) use ($profile): bool {
             return match ($board->scope_level) {
                 'global' => true,
-                'region' => $address !== null && $address->region_id !== null && (int) $address->region_id === (int) $board->region_id,
-                'province' => $address !== null && $address->province_id !== null && (int) $address->province_id === (int) $board->province_id,
-                'city' => $address !== null && $address->city_id !== null && (int) $address->city_id === (int) $board->city_id,
+                'region' => $profile !== null && $profile->region_id !== null && (int) $profile->region_id === (int) $board->region_id,
+                'province' => $profile !== null && $profile->province_id !== null && (int) $profile->province_id === (int) $board->province_id,
+                'city' => $profile !== null && $profile->city_id !== null && (int) $profile->city_id === (int) $board->city_id,
                 'barangay' => false,
                 default => false,
             };
@@ -179,7 +179,7 @@ class BattleFinalizationService
 
     private function applyRankingDelta(
         int $leaderboardId,
-        int $userId,
+        int $playerProfileId,
         float $pointsDelta,
         bool $isWin,
         int $battleId,
@@ -191,7 +191,7 @@ class BattleFinalizationService
             ->where('leaderboard_id', $leaderboardId)
             ->where('source_type', 'battle')
             ->where('source_id', $battleId)
-            ->where('user_id', $userId)
+            ->where('player_profile_id', $playerProfileId)
             ->lockForUpdate()
             ->exists();
 
@@ -205,7 +205,7 @@ class BattleFinalizationService
             ->firstOrCreate(
                 [
                     'leaderboard_id' => $leaderboardId,
-                    'user_id' => $userId,
+                    'player_profile_id' => $playerProfileId,
                 ],
                 [
                     'points' => 0,
@@ -230,7 +230,7 @@ class BattleFinalizationService
 
         RankingHistory::query()->create([
             'leaderboard_id' => $leaderboardId,
-            'user_id' => $userId,
+            'player_profile_id' => $playerProfileId,
             'source_type' => 'battle',
             'source_id' => $battleId,
             'points_delta' => $pointsDelta,
@@ -242,13 +242,13 @@ class BattleFinalizationService
     private function recalculateBoardRanks(int $leaderboardId): void
     {
         $scoreIds = RankingScore::query()
-            ->join('users', 'users.id', '=', 'ranking_scores.user_id')
+            ->join('player_profiles', 'player_profiles.id', '=', 'ranking_scores.player_profile_id')
             ->where('leaderboard_id', $leaderboardId)
             ->orderByDesc('points')
             ->orderByDesc('wins')
             ->orderBy('losses')
             ->orderByDesc('last_activity_at')
-            ->orderBy('users.id')
+            ->orderBy('player_profiles.id')
             ->pluck('ranking_scores.id')
             ->all();
 

@@ -35,8 +35,7 @@ class AdminOrganizerGrantResource extends JsonResource
 
                 return [
                     'id' => $this->user->id,
-                    'name' => $this->user->name,
-                    'username' => $this->user->username,
+                    'blader_name' => $this->user->blader_name,
                     'email' => $this->user->email,
                     'profile_image_url' => $this->user->profile_image_path
                         ? Storage::disk('public')->url((string) $this->user->profile_image_path)

@@ -15,7 +15,7 @@ class TournamentPlayerResource extends JsonResource
         return [
             'id' => $this->id,
             'tournament_id' => $this->tournament_id,
-            'user_id' => $this->user_id,
+            'user_id' => $this->player_profile_id,
             'category_id' => $this->category_id,
             'group_id' => $this->group_id,
             'seed' => $this->seed,
@@ -36,19 +36,17 @@ class TournamentPlayerResource extends JsonResource
             'checked_in_at' => $this->checked_in_at,
             'checked_in_by' => $this->checked_in_by,
             'payment_proof_path' => $this->payment_proof_path,
-            'user' => $this->whenLoaded('user', function (): ?array {
-                if (! $this->user) {
+            'user' => $this->whenLoaded('playerProfile', function (): ?array {
+                if (! $this->playerProfile) {
                     return null;
                 }
 
                 return [
-                    'id' => $this->user->id,
-                    'name' => $this->user->name,
-                    'first_name' => $this->user->first_name,
-                    'last_name' => $this->user->last_name,
-                    'gender' => $this->user->gender,
-                    'username' => $this->user->username,
-                    'email' => $this->user->email,
+                    'id' => $this->playerProfile->id,
+                    'blader_name' => $this->playerProfile->blader_name,
+                    'first_name' => $this->playerProfile->first_name,
+                    'last_name' => $this->playerProfile->last_name,
+                    'gender' => $this->playerProfile->gender,
                 ];
             }),
             'category' => $this->whenLoaded('category', function (): ?array {
@@ -69,11 +67,10 @@ class TournamentPlayerResource extends JsonResource
 
                 return [
                     'id' => $this->checkedInByUser->id,
-                    'name' => $this->checkedInByUser->name,
+                    'blader_name' => $this->checkedInByUser->blader_name,
                     'first_name' => $this->checkedInByUser->first_name,
                     'last_name' => $this->checkedInByUser->last_name,
                     'gender' => $this->checkedInByUser->gender,
-                    'username' => $this->checkedInByUser->username,
                     'email' => $this->checkedInByUser->email,
                 ];
             }),

@@ -7,12 +7,18 @@ use App\Http\Requests\Api\V1\LoginRequest;
 use App\Http\Requests\Api\V1\RegisterRequest;
 use App\Http\Requests\Api\V1\ResendVerificationRequest;
 use App\Http\Requests\Api\V1\UpdateProfileRequest;
+use App\Http\Resources\Api\V1\PlayerProfileResource;
+use App\Models\ChildProfile;
+use App\Models\PlayerProfile;
 use App\Models\RankingScore;
 use App\Models\User;
 use App\Models\UserAddress;
+use App\Services\Auth\ActivePlayerProfileResolver;
+use App\Services\Auth\PlayerProfileSyncService;
 use App\Services\Auth\UserCapabilitiesService;
 use Illuminate\Auth\Events\Verified;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -23,7 +29,9 @@ use Spatie\Permission\Models\Role;
 class AuthController extends Controller
 {
     public function __construct(
-        private readonly UserCapabilitiesService $userCapabilitiesService
+        private readonly UserCapabilitiesService $userCapabilitiesService,
+        private readonly PlayerProfileSyncService $playerProfileSyncService,
+        private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
     ) {}
 
     public function register(RegisterRequest $request): JsonResponse
@@ -32,16 +40,12 @@ class AuthController extends Controller
         $location = $request->resolvedLocation();
 
         $user = DB::transaction(function () use ($payload, $location): User {
-            $firstName = trim((string) $payload['first_name']);
-            $lastName = trim((string) $payload['last_name']);
-            $fullName = trim("{$firstName} {$lastName}");
-
             $user = User::query()->create([
-                'name' => $fullName,
-                'first_name' => $firstName,
-                'last_name' => $lastName,
+                'first_name' => trim((string) $payload['first_name']),
+                'last_name' => trim((string) $payload['last_name']),
                 'gender' => $payload['gender'],
-                'username' => $payload['username'],
+                'birthday' => $payload['birthday'],
+                'blader_name' => $payload['blader_name'],
                 'email' => $payload['email'],
                 'password' => $payload['password'],
             ]);
@@ -60,11 +64,12 @@ class AuthController extends Controller
         });
 
         $user->load(['address.region', 'address.province', 'address.city']);
+        $this->playerProfileSyncService->ensureAccountProfileFor($user);
         $user->sendEmailVerificationNotification();
 
         return response()->json([
             'message' => 'Registration successful. Please verify your email before login.',
-            'user' => $this->serializeUser($user),
+            ...$this->serializeProfileResponse($user, $this->playerProfileSyncService->ensureAccountProfileFor($user)),
         ], 201);
     }
 
@@ -75,7 +80,7 @@ class AuthController extends Controller
 
         $user = User::query()
             ->where(function ($query) use ($login): void {
-                $query->where('email', $login)->orWhere('username', $login);
+                $query->where('email', $login)->orWhere('blader_name', $login);
             })
             ->first();
 
@@ -101,11 +106,12 @@ class AuthController extends Controller
 
         $token = $user->createToken($payload['device_name'])->plainTextToken;
         $user->loadMissing(['address.region', 'address.province', 'address.city']);
+        $activeProfile = $this->activePlayerProfileResolver->resolveForUser($user);
 
         return response()->json([
             'token_type' => 'Bearer',
             'access_token' => $token,
-            'user' => $this->serializeUser($user),
+            ...$this->serializeProfileResponse($user, $activeProfile),
         ]);
     }
 
@@ -123,27 +129,21 @@ class AuthController extends Controller
         ]);
     }
 
-    public function verifyEmail(Request $request, int $id, string $hash): JsonResponse
+    public function verifyEmail(Request $request, int $id, string $hash): RedirectResponse
     {
-        $user = User::query()->findOrFail($id);
+        $frontendLogin = rtrim((string) config('app.frontend_url', 'http://localhost:5173'), '/').'/login';
+        $user = User::query()->find($id);
 
-        if (! hash_equals((string) $hash, sha1($user->getEmailForVerification()))) {
-            abort(403, 'Invalid verification link.');
+        if (! $user || ! hash_equals((string) $hash, sha1($user->getEmailForVerification()))) {
+            return redirect($frontendLogin.'?verified=invalid');
         }
 
-        if ($user->hasVerifiedEmail()) {
-            return response()->json([
-                'message' => 'Email already verified.',
-            ]);
-        }
-
-        if ($user->markEmailAsVerified()) {
+        if (! $user->hasVerifiedEmail()) {
+            $user->markEmailAsVerified();
             event(new Verified($user));
         }
 
-        return response()->json([
-            'message' => 'Email verified successfully.',
-        ]);
+        return redirect($frontendLogin.'?verified=1');
     }
 
     public function logout(Request $request): JsonResponse
@@ -165,9 +165,10 @@ class AuthController extends Controller
         abort_if(! $user, 401);
 
         $user->loadMissing(['address.region', 'address.province', 'address.city']);
+        $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
 
         return response()->json([
-            'user' => $this->serializeUser($user),
+            ...$this->serializeProfileResponse($user, $activeProfile),
         ]);
     }
 
@@ -177,7 +178,110 @@ class AuthController extends Controller
         abort_if(! $user, 401);
 
         $payload = $request->validated();
+        $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
 
+        $resolvedLocation = $request->resolvedLocation();
+
+        if ($activeProfile->kind === 'child') {
+            $childProfile = $activeProfile->childProfile()->first();
+            abort_if(! $childProfile instanceof ChildProfile, 404);
+            $this->applyChildProfilePayload($childProfile, $payload, $resolvedLocation);
+            $childProfile->save();
+            $this->playerProfileSyncService->syncChildProfile($childProfile->fresh());
+        } else {
+            $this->applyAccountProfilePayload($user, $payload, $resolvedLocation);
+            $user->save();
+            $this->playerProfileSyncService->ensureAccountProfileFor($user->fresh());
+        }
+
+        $user->refresh();
+        $user->loadMissing(['address.region', 'address.province', 'address.city']);
+        $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
+
+        return response()->json([
+            'message' => 'Profile updated successfully.',
+            ...$this->serializeProfileResponse($user, $activeProfile),
+        ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function serializeProfileResponse(User $user, PlayerProfile $activeProfile): array
+    {
+        $profiles = $this->activePlayerProfileResolver->listForUser($user);
+
+        return [
+            'account' => $this->serializeAccount($user),
+            'active_profile' => (new PlayerProfileResource($activeProfile))->resolve(),
+            'profiles' => PlayerProfileResource::collection($profiles)->resolve(),
+            'user' => $this->serializeUser($user, $activeProfile),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function serializeAccount(User $user): array
+    {
+        return [
+            'id' => $user->id,
+            'email' => $user->email,
+            'blader_name' => $user->blader_name,
+            'roles' => $user->getRoleNames()->values()->all(),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function serializeUser(User $user, PlayerProfile $activeProfile): array
+    {
+        $capabilities = $this->userCapabilitiesService->toArray($user, $activeProfile);
+        $activeRoles = $activeProfile->kind === 'child'
+            ? ['player']
+            : $user->getRoleNames()->values()->all();
+
+        return [
+            'id' => $activeProfile->id,
+            'account_user_id' => $user->id,
+            'active_profile_id' => $activeProfile->id,
+            'active_profile_kind' => $activeProfile->kind,
+            'first_name' => $activeProfile->first_name,
+            'last_name' => $activeProfile->last_name,
+            'gender' => $activeProfile->gender,
+            'birthday' => $activeProfile->birthday?->toDateString(),
+            'blader_name' => $activeProfile->blader_name,
+            'profile_image_path' => $activeProfile->profile_image_path,
+            'profile_image_url' => $this->profileImageUrl($activeProfile->profile_image_path),
+            'email' => $activeProfile->kind === 'child' ? null : $user->email,
+            'email_verified_at' => $activeProfile->kind === 'child' ? null : $user->email_verified_at,
+            'roles' => $activeRoles,
+            'capabilities' => $capabilities,
+            'ranking_points' => (float) (RankingScore::query()
+                ->where('player_profile_id', $activeProfile->id)
+                ->whereHas('leaderboard', fn ($q) => $q->where('is_active', true)->where('scope_level', 'global'))
+                ->sum('points') ?? 0),
+            'address' => [
+                'region_id' => $activeProfile->region_id,
+                'province_id' => $activeProfile->province_id,
+                'city_id' => $activeProfile->city_id,
+                'region' => $activeProfile->region?->name,
+                'province' => $activeProfile->province?->name,
+                'city' => $activeProfile->city?->name,
+            ],
+            'children_count' => $activeProfile->kind === 'child'
+                ? null
+                : $this->userCapabilitiesService->countManagedChildrenFor($user),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @param  array{region_id:int,province_id:int,city_id:int}|null  $resolvedLocation
+     */
+    private function applyAccountProfilePayload(User $user, array $payload, ?array $resolvedLocation): void
+    {
         if (array_key_exists('first_name', $payload)) {
             $user->first_name = trim((string) $payload['first_name']);
         }
@@ -186,19 +290,14 @@ class AuthController extends Controller
             $user->last_name = trim((string) $payload['last_name']);
         }
 
-        if (array_key_exists('first_name', $payload) || array_key_exists('last_name', $payload)) {
-            $firstName = trim((string) $user->first_name);
-            $lastName = trim((string) $user->last_name);
-            $user->name = trim("{$firstName} {$lastName}");
-        }
-
         if (array_key_exists('gender', $payload)) {
             $user->gender = (string) $payload['gender'];
         }
 
-        $user->save();
+        if (array_key_exists('birthday', $payload)) {
+            $user->birthday = $payload['birthday'];
+        }
 
-        $resolvedLocation = $request->resolvedLocation();
         if ($resolvedLocation !== null) {
             UserAddress::query()->updateOrCreate(
                 ['user_id' => $user->id],
@@ -209,47 +308,35 @@ class AuthController extends Controller
                 ]
             );
         }
-
-        $user->refresh();
-        $user->loadMissing(['address.region', 'address.province', 'address.city']);
-
-        return response()->json([
-            'message' => 'Profile updated successfully.',
-            'user' => $this->serializeUser($user),
-        ]);
     }
 
     /**
-     * @return array<string, mixed>
+     * @param  array<string, mixed>  $payload
+     * @param  array{region_id:int,province_id:int,city_id:int}|null  $resolvedLocation
      */
-    private function serializeUser(User $user): array
+    private function applyChildProfilePayload(ChildProfile $childProfile, array $payload, ?array $resolvedLocation): void
     {
-        return [
-            'id' => $user->id,
-            'name' => $user->name,
-            'first_name' => $user->first_name,
-            'last_name' => $user->last_name,
-            'gender' => $user->gender,
-            'username' => $user->username,
-            'profile_image_path' => $user->profile_image_path,
-            'profile_image_url' => $this->profileImageUrl($user->profile_image_path),
-            'email' => $user->email,
-            'email_verified_at' => $user->email_verified_at,
-            'roles' => $user->getRoleNames()->values()->all(),
-            'capabilities' => $this->userCapabilitiesService->toArray($user),
-            'ranking_points' => (float) (RankingScore::query()
-                ->where('user_id', $user->id)
-                ->whereHas('leaderboard', fn ($q) => $q->where('is_active', true)->where('scope_level', 'global'))
-                ->sum('points') ?? 0),
-            'address' => $user->address ? [
-                'region_id' => $user->address->region_id,
-                'province_id' => $user->address->province_id,
-                'city_id' => $user->address->city_id,
-                'region' => $user->address->region?->name,
-                'province' => $user->address->province?->name,
-                'city' => $user->address->city?->name,
-            ] : null,
-        ];
+        if (array_key_exists('first_name', $payload)) {
+            $childProfile->first_name = trim((string) $payload['first_name']);
+        }
+
+        if (array_key_exists('last_name', $payload)) {
+            $childProfile->last_name = trim((string) $payload['last_name']);
+        }
+
+        if (array_key_exists('gender', $payload)) {
+            $childProfile->gender = (string) $payload['gender'];
+        }
+
+        if (array_key_exists('birthday', $payload)) {
+            $childProfile->birthday = $payload['birthday'];
+        }
+
+        if ($resolvedLocation !== null) {
+            $childProfile->region_id = $resolvedLocation['region_id'];
+            $childProfile->province_id = $resolvedLocation['province_id'];
+            $childProfile->city_id = $resolvedLocation['city_id'];
+        }
     }
 
     private function profileImageUrl(?string $path): ?string

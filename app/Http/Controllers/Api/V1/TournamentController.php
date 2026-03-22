@@ -12,6 +12,7 @@ use App\Models\TournamentFormat;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentType;
 use App\Models\User;
+use App\Services\Auth\ActivePlayerProfileResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -22,6 +23,10 @@ use Illuminate\Support\Facades\Storage;
 
 class TournamentController extends Controller
 {
+    public function __construct(
+        private readonly ActivePlayerProfileResolver $activePlayerProfileResolver
+    ) {}
+
     public function index(Request $request): AnonymousResourceCollection
     {
         $query = Tournament::query()
@@ -278,8 +283,10 @@ class TournamentController extends Controller
             $tournaments
         ));
 
+        $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
+
         $viewerPlayersByTournament = TournamentPlayer::query()
-            ->where('user_id', (int) $viewer->id)
+            ->where('player_profile_id', (int) $activeProfile->id)
             ->whereIn('tournament_id', $tournamentIds)
             ->get()
             ->keyBy('tournament_id');

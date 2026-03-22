@@ -95,11 +95,11 @@ class OrganizerRequestApiTest extends TestCase
     {
         $admin = User::factory()->create();
         $activeOrganizer = User::factory()->create([
-            'username' => 'active-organizer',
+            'blader_name' => 'active-organizer',
             'email' => 'active-organizer@example.test',
         ]);
         $inactiveOrganizer = User::factory()->create([
-            'username' => 'inactive-organizer',
+            'blader_name' => 'inactive-organizer',
             'email' => 'inactive-organizer@example.test',
         ]);
 

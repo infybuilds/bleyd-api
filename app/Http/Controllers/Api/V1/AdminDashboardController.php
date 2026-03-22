@@ -58,8 +58,7 @@ class AdminDashboardController extends Controller
             if ($searchTerm !== '') {
                 $query->whereHas('user', function ($userQuery) use ($searchTerm): void {
                     $userQuery
-                        ->where('username', 'like', "%{$searchTerm}%")
-                        ->orWhere('name', 'like', "%{$searchTerm}%")
+                        ->where('blader_name', 'like', "%{$searchTerm}%")
                         ->orWhere('email', 'like', "%{$searchTerm}%");
                 });
             }

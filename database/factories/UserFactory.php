@@ -27,11 +27,10 @@ class UserFactory extends Factory
         $lastName = fake()->lastName();
 
         return [
-            'name' => trim("{$firstName} {$lastName}"),
             'first_name' => $firstName,
             'last_name' => $lastName,
             'gender' => fake()->randomElement(['male', 'female', 'do_not_specify']),
-            'username' => fake()->unique()->userName(),
+            'blader_name' => fake()->unique()->userName(),
             'email' => fake()->unique()->safeEmail(),
             'email_verified_at' => now(),
             'password' => static::$password ??= Hash::make('password'),

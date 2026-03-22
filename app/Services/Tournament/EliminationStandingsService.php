@@ -19,7 +19,7 @@ class EliminationStandingsService
 
         /** @var Collection<int, TournamentPlayer> $participants */
         $participants = TournamentPlayer::query()
-            ->with('user')
+            ->with('playerProfile')
             ->where('tournament_id', $tournament->id)
             ->where('column_num', 1)
             ->get()
@@ -111,8 +111,8 @@ class EliminationStandingsService
 
         if ($inactiveIds !== []) {
             usort($inactiveIds, static function (int $aId, int $bId) use ($participants): int {
-                $aName = (string) data_get($participants[$aId], 'user.username', '');
-                $bName = (string) data_get($participants[$bId], 'user.username', '');
+                $aName = (string) data_get($participants[$aId], 'playerProfile.blader_name', '');
+                $bName = (string) data_get($participants[$bId], 'playerProfile.blader_name', '');
 
                 return strcasecmp($aName, $bName);
             });
@@ -443,8 +443,8 @@ class EliminationStandingsService
         return [
             'rank' => $rank,
             'participant_id' => (int) $participant->id,
-            'participant_name' => data_get($participant, 'user.username', '-'),
-            'challonge_user' => data_get($participant, 'user.username', '-'),
+            'participant_name' => data_get($participant, 'user.blader_name', '-'),
+            'challonge_user' => data_get($participant, 'user.blader_name', '-'),
             'match_history' => $isInactive ? '-' : $history,
             'wins' => $isInactive ? 0 : (int) ($stats['wins'] ?? 0),
             'losses' => $isInactive ? 0 : (int) ($stats['losses'] ?? 0),

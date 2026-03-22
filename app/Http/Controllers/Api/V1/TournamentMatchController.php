@@ -24,7 +24,15 @@ class TournamentMatchController extends Controller
     {
         $query = TournamentMatch::query()
             ->where('tournament_id', $tournament->id)
-            ->with(['round', 'station', 'participant1', 'participant2', 'winnerPlayer', 'nextMatch', 'loserNextMatch']);
+            ->with([
+                'round',
+                'station',
+                'participant1.playerProfile',
+                'participant2.playerProfile',
+                'winnerPlayer.playerProfile',
+                'nextMatch',
+                'loserNextMatch',
+            ]);
 
         if ($status = $request->string('status')->toString()) {
             $query->where('status', $status);
@@ -53,7 +61,15 @@ class TournamentMatchController extends Controller
     public function show(Tournament $tournament, TournamentMatch $match): TournamentMatchResource
     {
         $match = $this->resolveMatch($tournament, $match);
-        $match->load(['round', 'station', 'participant1', 'participant2', 'winnerPlayer', 'nextMatch', 'loserNextMatch']);
+        $match->load([
+            'round',
+            'station',
+            'participant1.playerProfile',
+            'participant2.playerProfile',
+            'winnerPlayer.playerProfile',
+            'nextMatch',
+            'loserNextMatch',
+        ]);
 
         return new TournamentMatchResource($match);
     }
@@ -113,7 +129,15 @@ class TournamentMatchController extends Controller
 
         $match->fill($payload);
         $match->save();
-        $match->load(['round', 'station', 'participant1', 'participant2', 'winnerPlayer', 'nextMatch', 'loserNextMatch']);
+        $match->load([
+            'round',
+            'station',
+            'participant1.playerProfile',
+            'participant2.playerProfile',
+            'winnerPlayer.playerProfile',
+            'nextMatch',
+            'loserNextMatch',
+        ]);
 
         return new TournamentMatchResource($match);
     }

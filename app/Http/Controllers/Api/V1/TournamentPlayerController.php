@@ -6,10 +6,12 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\StoreTournamentPlayerRequest;
 use App\Http\Requests\Api\V1\UpdateTournamentPlayerRequest;
 use App\Http\Resources\Api\V1\TournamentPlayerResource;
+use App\Models\PlayerProfile;
 use App\Models\Tournament;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentRegistration;
 use App\Models\User;
+use App\Services\Auth\ActivePlayerProfileResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -18,14 +20,18 @@ use Illuminate\Validation\ValidationException;
 
 class TournamentPlayerController extends Controller
 {
+    public function __construct(
+        private readonly ActivePlayerProfileResolver $activePlayerProfileResolver
+    ) {}
+
     public function index(Request $request, Tournament $tournament): AnonymousResourceCollection
     {
         $query = TournamentPlayer::query()
             ->where('tournament_id', $tournament->id)
-            ->with(['user', 'category', 'checkedInByUser']);
+            ->with(['playerProfile', 'category', 'checkedInByUser']);
 
         if ($request->filled('user_id')) {
-            $query->where('user_id', (int) $request->integer('user_id'));
+            $query->where('player_profile_id', (int) $request->integer('user_id'));
         }
 
         if ($status = $request->string('status')->toString()) {
@@ -54,22 +60,26 @@ class TournamentPlayerController extends Controller
         $actor = $request->user();
         abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
         $this->ensureUserCanJoinTournaments($actor);
+        $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
+        $this->ensureTournamentOpenForRegistration($tournament);
 
         $isOrganizer = (int) $actor->id === (int) $tournament->organizer_user_id;
         $payload = $request->validated();
 
-        $targetUserId = isset($payload['user_id']) ? (int) $payload['user_id'] : (int) $actor->id;
+        $targetProfileId = isset($payload['user_id']) ? (int) $payload['user_id'] : (int) $activeProfile->id;
 
-        if (! $isOrganizer && $targetUserId !== (int) $actor->id) {
+        if (! $isOrganizer && $targetProfileId !== (int) $activeProfile->id) {
             abort(Response::HTTP_FORBIDDEN, 'Only organizers can add other users to tournament players.');
         }
 
-        $targetUser = User::query()->findOrFail($targetUserId);
-        $this->ensureUserCanJoinTournaments($targetUser);
+        $targetProfile = PlayerProfile::query()->findOrFail($targetProfileId);
+        $targetOwner = $targetProfile->owner()->first();
+        abort_if(! $targetOwner instanceof User, Response::HTTP_UNPROCESSABLE_ENTITY, 'Selected player profile has no owning account.');
+        $this->ensureUserCanJoinTournaments($targetOwner);
 
         $alreadyJoined = TournamentPlayer::query()
             ->where('tournament_id', $tournament->id)
-            ->where('user_id', $targetUserId)
+            ->where('player_profile_id', $targetProfileId)
             ->exists();
 
         if ($alreadyJoined) {
@@ -79,7 +89,8 @@ class TournamentPlayerController extends Controller
         }
 
         $payload['tournament_id'] = $tournament->id;
-        $payload['user_id'] = $targetUserId;
+        $payload['user_id'] = $targetOwner->id;
+        $payload['player_profile_id'] = $targetProfileId;
 
         if (! $isOrganizer) {
             unset($payload['status'], $payload['check_in']);
@@ -103,7 +114,7 @@ class TournamentPlayerController extends Controller
         unset($payload['check_in']);
 
         $player = TournamentPlayer::query()->create($payload);
-        $player->load(['user', 'category', 'checkedInByUser']);
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
 
         return (new TournamentPlayerResource($player))
             ->response()
@@ -113,7 +124,7 @@ class TournamentPlayerController extends Controller
     public function show(Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
     {
         $player = $this->resolveTournamentPlayer($tournament, $player);
-        $player->load(['user', 'category', 'checkedInByUser']);
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
 
         return new TournamentPlayerResource($player);
     }
@@ -145,7 +156,7 @@ class TournamentPlayerController extends Controller
 
         $player->fill($payload);
         $player->save();
-        $player->load(['user', 'category', 'checkedInByUser']);
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
 
         return new TournamentPlayerResource($player);
     }
@@ -154,6 +165,7 @@ class TournamentPlayerController extends Controller
     {
         $actor = $request->user();
         abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+        $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
 
@@ -161,7 +173,7 @@ class TournamentPlayerController extends Controller
 
         if (! $isOrganizer) {
             abort_if(
-                (int) $actor->id !== (int) $player->user_id,
+                (int) $activeProfile->id !== (int) $player->player_profile_id,
                 Response::HTTP_FORBIDDEN,
                 'Only organizers or the registered player can remove this tournament entry.'
             );
@@ -178,10 +190,11 @@ class TournamentPlayerController extends Controller
     {
         $actor = $request->user();
         abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+        $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
         abort_if(
-            (int) $actor->id !== (int) $player->user_id,
+            (int) $activeProfile->id !== (int) $player->player_profile_id,
             Response::HTTP_FORBIDDEN,
             'You can only check in your own tournament entry.'
         );
@@ -198,7 +211,7 @@ class TournamentPlayerController extends Controller
         }
 
         $player->save();
-        $player->load(['user', 'category', 'checkedInByUser']);
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
 
         return new TournamentPlayerResource($player);
     }
@@ -236,7 +249,7 @@ class TournamentPlayerController extends Controller
 
         $refreshed = TournamentPlayer::query()
             ->where('tournament_id', $tournament->id)
-            ->with(['user', 'category', 'checkedInByUser'])
+            ->with(['playerProfile', 'category', 'checkedInByUser'])
             ->orderBy('seed')
             ->get();
 
@@ -254,6 +267,21 @@ class TournamentPlayerController extends Controller
     {
         if ($user->hasAnyRole(['admin', 'moderator'])) {
             abort(Response::HTTP_FORBIDDEN, 'This role cannot join tournaments.');
+        }
+    }
+
+    private function ensureTournamentOpenForRegistration(Tournament $tournament): void
+    {
+        if (in_array($tournament->status, ['ongoing', 'completed', 'cancelled'], true)) {
+            throw ValidationException::withMessages([
+                'status' => ['Registration is closed because this tournament has already started or finished.'],
+            ]);
+        }
+
+        if ($tournament->starts_at !== null && now()->greaterThanOrEqualTo($tournament->starts_at)) {
+            throw ValidationException::withMessages([
+                'starts_at' => ['Registration is closed because this tournament has already started.'],
+            ]);
         }
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Api\V1;
 
+use App\Models\Tournament;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -30,5 +31,31 @@ class UpsertTournamentRegistrationRequest extends FormRequest
             'timezone' => ['sometimes', 'nullable', 'string', 'max:100'],
             'registration_start_at' => ['sometimes', 'nullable', 'date'],
         ];
+    }
+
+    public function withValidator($validator): void
+    {
+        $validator->after(function ($validator): void {
+            $tournament = $this->route('tournament');
+
+            if (! $tournament instanceof Tournament) {
+                return;
+            }
+
+            if (! $tournament->registration()->exists()) {
+                return;
+            }
+
+            foreach (['fee_type', 'fee_amount', 'require_payment'] as $field) {
+                if (! $this->exists($field)) {
+                    continue;
+                }
+
+                $validator->errors()->add(
+                    $field,
+                    'Registration fee can only be set during creation.'
+                );
+            }
+        });
     }
 }

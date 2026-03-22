@@ -26,8 +26,7 @@ class IncidentReportMessageResource extends JsonResource
 
                 return [
                     'id' => $this->user->id,
-                    'name' => $this->user->name,
-                    'username' => $this->user->username,
+                    'blader_name' => $this->user->blader_name,
                 ];
             }),
         ];

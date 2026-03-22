@@ -45,8 +45,7 @@ class IncidentReportResource extends JsonResource
 
                 return [
                     'id' => $this->reporterUser->id,
-                    'name' => $this->reporterUser->name,
-                    'username' => $this->reporterUser->username,
+                    'blader_name' => $this->reporterUser->blader_name,
                 ];
             }),
             'reported_user' => $this->whenLoaded('reportedUser', function (): ?array {
@@ -56,8 +55,7 @@ class IncidentReportResource extends JsonResource
 
                 return [
                     'id' => $this->reportedUser->id,
-                    'name' => $this->reportedUser->name,
-                    'username' => $this->reportedUser->username,
+                    'blader_name' => $this->reportedUser->blader_name,
                 ];
             }),
             'resolved_by_user' => $this->whenLoaded('resolvedByUser', function (): ?array {
@@ -67,8 +65,7 @@ class IncidentReportResource extends JsonResource
 
                 return [
                     'id' => $this->resolvedByUser->id,
-                    'name' => $this->resolvedByUser->name,
-                    'username' => $this->resolvedByUser->username,
+                    'blader_name' => $this->resolvedByUser->blader_name,
                 ];
             }),
             'can_chat' => in_array($this->status, ['open', 'under_review']),

@@ -15,21 +15,20 @@ class RankingHistoryResource extends JsonResource
         return [
             'id' => $this->id,
             'leaderboard_id' => $this->leaderboard_id,
-            'user_id' => $this->user_id,
+            'user_id' => $this->player_profile_id,
             'source_type' => $this->source_type,
             'source_id' => $this->source_id,
             'points_delta' => $this->points_delta,
             'occurred_at' => $this->occurred_at,
             'note' => $this->note,
-            'user' => $this->whenLoaded('user', function (): ?array {
-                if (! $this->user) {
+            'user' => $this->whenLoaded('playerProfile', function (): ?array {
+                if (! $this->playerProfile) {
                     return null;
                 }
 
                 return [
-                    'id' => $this->user->id,
-                    'name' => $this->user->name,
-                    'username' => $this->user->username,
+                    'id' => $this->playerProfile->id,
+                    'blader_name' => $this->playerProfile->blader_name,
                 ];
             }),
             'created_at' => $this->created_at,

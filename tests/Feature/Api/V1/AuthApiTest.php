@@ -3,6 +3,8 @@
 namespace Tests\Feature\Api\V1;
 
 use App\Models\City;
+use App\Models\ChildProfile;
+use App\Models\ParentRequest;
 use App\Models\OrganizerGrant;
 use App\Models\Province;
 use App\Models\Region;
@@ -10,10 +12,12 @@ use App\Models\Tournament;
 use App\Models\TournamentRequest;
 use App\Models\User;
 use App\Models\UserAddress;
+use Database\Seeders\RbacSeeder;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Laravel\Sanctum\Sanctum;
@@ -33,7 +37,8 @@ class AuthApiTest extends TestCase
             'first_name' => 'New',
             'last_name' => 'Player',
             'gender' => 'do_not_specify',
-            'username' => 'newplayer',
+            'birthday' => '2012-03-22',
+            'blader_name' => 'newplayer',
             'email' => 'newplayer@example.com',
             'region_id' => $region->id,
             'province_id' => $province->id,
@@ -47,10 +52,14 @@ class AuthApiTest extends TestCase
             ->assertJsonPath('user.first_name', 'New')
             ->assertJsonPath('user.last_name', 'Player')
             ->assertJsonPath('user.gender', 'do_not_specify')
+            ->assertJsonPath('user.birthday', '2012-03-22')
+            ->assertJsonPath('user.roles', ['player'])
             ->assertJsonPath('user.address.city_id', $city->id)
             ->assertJsonPath('user.email_verified_at', null);
 
         $user = User::query()->where('email', 'newplayer@example.com')->firstOrFail();
+        $this->assertTrue($user->hasRole('player'));
+        $this->assertFalse($user->hasRole('parent'));
         $this->assertDatabaseHas('user_addresses', [
             'user_id' => $user->id,
             'region_id' => $region->id,
@@ -66,7 +75,7 @@ class AuthApiTest extends TestCase
         $password = 'password123';
         $user = User::factory()->unverified()->create([
             'email' => 'pending@example.com',
-            'username' => 'pending-player',
+            'blader_name' => 'pending-player',
             'password' => bcrypt($password),
         ]);
 
@@ -88,7 +97,8 @@ class AuthApiTest extends TestCase
             'first_name' => 'No',
             'last_name' => 'Location',
             'gender' => 'male',
-            'username' => 'no-location-user',
+            'birthday' => '2011-04-10',
+            'blader_name' => 'no-location-user',
             'email' => 'noloc@example.com',
             'password' => 'password123',
             'password_confirmation' => 'password123',
@@ -103,13 +113,13 @@ class AuthApiTest extends TestCase
         $password = 'password123';
         $user = User::factory()->create([
             'email' => 'verified@example.com',
-            'username' => 'verified-player',
+            'blader_name' => 'verified-player',
             'password' => bcrypt($password),
             'email_verified_at' => now(),
         ]);
 
         $response = $this->postJson('/api/v1/auth/login', [
-            'login' => $user->username,
+            'login' => $user->blader_name,
             'password' => $password,
             'device_name' => 'test-suite',
         ]);
@@ -126,11 +136,10 @@ class AuthApiTest extends TestCase
                 'token_type',
                 'user' => [
                     'id',
-                    'name',
+                    'blader_name',
                     'first_name',
                     'last_name',
                     'gender',
-                    'username',
                     'email',
                     'email_verified_at',
                     'capabilities' => [
@@ -151,7 +160,7 @@ class AuthApiTest extends TestCase
         $password = 'password123';
         $user = User::factory()->create([
             'email' => 'legacy@example.com',
-            'username' => 'legacy-player',
+            'blader_name' => 'legacy-player',
             'password' => bcrypt($password),
             'email_verified_at' => now(),
         ]);
@@ -167,6 +176,46 @@ class AuthApiTest extends TestCase
             ->assertJsonPath('user.id', $user->id);
 
         $this->assertDatabaseCount('personal_access_tokens', 1);
+    }
+
+    public function test_login_defaults_to_account_profile_even_when_active_profile_header_is_sent(): void
+    {
+        $password = 'password123';
+        $user = User::factory()->create([
+            'email' => 'parent-login@example.com',
+            'blader_name' => 'parent-login-player',
+            'password' => bcrypt($password),
+            'email_verified_at' => now(),
+        ]);
+
+        $childProfile = ChildProfile::factory()->create([
+            'parent_user_id' => $user->id,
+            'blader_name' => 'child-login-player',
+        ]);
+
+        $response = $this
+            ->withHeader('X-Active-Player-Profile', '999999')
+            ->postJson('/api/v1/auth/login', [
+                'login' => $user->email,
+                'password' => $password,
+                'device_name' => 'test-suite',
+            ]);
+
+        $response->assertOk()
+            ->assertJsonPath('token_type', 'Bearer')
+            ->assertJsonPath('account.id', $user->id)
+            ->assertJsonPath('active_profile.kind', 'account')
+            ->assertJsonPath('active_profile.user_id', $user->id)
+            ->assertJsonPath('profiles.0.kind', 'account');
+
+        $profileKinds = array_map(
+            static fn (array $profile): ?string => $profile['kind'] ?? null,
+            $response->json('profiles', []),
+        );
+
+        $this->assertContains('child', $profileKinds);
+        $this->assertDatabaseCount('personal_access_tokens', 1);
+        $this->assertSame('child-login-player', $childProfile->blader_name);
     }
 
     public function test_resend_verification_uses_generic_message_and_only_notifies_unverified_users(): void
@@ -256,7 +305,8 @@ class AuthApiTest extends TestCase
             'first_name' => 'Image',
             'last_name' => 'Player',
             'gender' => 'female',
-            'username' => 'image-player',
+            'birthday' => '2010-08-14',
+            'blader_name' => 'image-player',
             'email' => 'imageplayer@example.com',
             'region_id' => $region->id,
             'province_id' => $province->id,
@@ -269,12 +319,75 @@ class AuthApiTest extends TestCase
         ]);
 
         $response->assertCreated()
-            ->assertJsonPath('user.username', 'image-player');
+            ->assertJsonPath('user.blader_name', 'image-player');
 
         $user = User::query()->where('email', 'imageplayer@example.com')->firstOrFail();
         $this->assertNotNull($user->profile_image_path);
         $this->assertStringContainsString('/storage/profile-images/', (string) $response->json('user.profile_image_url'));
         Storage::disk('public')->assertExists((string) $user->profile_image_path);
+    }
+
+    public function test_profile_payload_degrades_safely_when_child_profiles_table_is_missing(): void
+    {
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+
+        Schema::dropIfExists('child_profiles');
+        Sanctum::actingAs($user);
+
+        $response = $this->getJson('/api/v1/auth/profile');
+
+        $response->assertOk()
+            ->assertJsonPath('user.capabilities.is_parent', false)
+            ->assertJsonPath('user.capabilities.can_view_children', false)
+            ->assertJsonPath('user.capabilities.can_request_parent', true)
+            ->assertJsonPath('user.children_count', null);
+    }
+
+    public function test_profile_payload_stays_safe_when_schema_check_is_stale_for_child_profiles(): void
+    {
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+
+        Schema::dropIfExists('child_profiles');
+        Schema::shouldReceive('hasTable')
+            ->with('child_profiles')
+            ->andReturn(true);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->getJson('/api/v1/auth/profile');
+
+        $response->assertOk()
+            ->assertJsonPath('user.capabilities.is_parent', false)
+            ->assertJsonPath('user.capabilities.can_view_children', false)
+            ->assertJsonPath('user.capabilities.can_request_parent', true)
+            ->assertJsonPath('user.children_count', null);
+    }
+
+    public function test_parent_profile_payload_reports_managed_children_count(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+        $user->assignRole(['player', 'parent']);
+
+        ChildProfile::factory()->count(2)->create([
+            'parent_user_id' => $user->id,
+        ]);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->getJson('/api/v1/auth/profile');
+
+        $response->assertOk()
+            ->assertJsonPath('user.capabilities.is_parent', true)
+            ->assertJsonPath('user.capabilities.can_view_children', true)
+            ->assertJsonPath('user.children_count', 2);
     }
 
     public function test_verified_user_can_view_profile_settings_payload(): void
@@ -298,8 +411,11 @@ class AuthApiTest extends TestCase
             ->assertJsonPath('user.id', $user->id)
             ->assertJsonPath('user.address.city_id', $city->id)
             ->assertJsonPath('user.profile_image_url', null)
+            ->assertJsonPath('user.birthday', null)
             ->assertJsonPath('user.capabilities.can_request_organizer', true)
-            ->assertJsonPath('user.capabilities.has_pending_organizer_request', false);
+            ->assertJsonPath('user.capabilities.has_pending_organizer_request', false)
+            ->assertJsonPath('user.capabilities.can_request_parent', true)
+            ->assertJsonPath('user.capabilities.has_pending_parent_request', false);
     }
 
     public function test_profile_capabilities_reflect_pending_organizer_request(): void
@@ -320,6 +436,45 @@ class AuthApiTest extends TestCase
         $response->assertOk()
             ->assertJsonPath('user.capabilities.can_request_organizer', false)
             ->assertJsonPath('user.capabilities.has_pending_organizer_request', true);
+    }
+
+    public function test_profile_capabilities_reflect_pending_parent_request(): void
+    {
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+
+        ParentRequest::query()->create([
+            'requester_user_id' => $user->id,
+            'status' => 'for_verification',
+        ]);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->getJson('/api/v1/auth/profile');
+
+        $response->assertOk()
+            ->assertJsonPath('user.capabilities.can_request_parent', false)
+            ->assertJsonPath('user.capabilities.has_pending_parent_request', true)
+            ->assertJsonPath('user.capabilities.pending_parent_request_id', 1);
+    }
+
+    public function test_moderator_profile_can_review_parent_requests(): void
+    {
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+
+        Role::findOrCreate('moderator', 'sanctum');
+        $user->assignRole('moderator');
+
+        Sanctum::actingAs($user);
+
+        $response = $this->getJson('/api/v1/auth/profile');
+
+        $response->assertOk()
+            ->assertJsonPath('user.capabilities.can_review_parent_requests', true)
+            ->assertJsonPath('user.capabilities.can_request_parent', false);
     }
 
     public function test_admin_capabilities_cannot_create_tournament(): void
@@ -403,7 +558,7 @@ class AuthApiTest extends TestCase
             'first_name' => 'Updated',
             'last_name' => 'Player',
             'gender' => 'male',
-            'username' => 'updated-player',
+            'birthday' => '2013-07-09',
             'region_id' => $regionB->id,
             'province_id' => $provinceB->id,
             'city_id' => $cityB->id,
@@ -415,9 +570,8 @@ class AuthApiTest extends TestCase
         $response->assertOk()
             ->assertJsonPath('user.first_name', 'Updated')
             ->assertJsonPath('user.last_name', 'Player')
-            ->assertJsonPath('user.name', 'Updated Player')
             ->assertJsonPath('user.gender', 'male')
-            ->assertJsonPath('user.username', 'updated-player')
+            ->assertJsonPath('user.birthday', '2013-07-09')
             ->assertJsonPath('user.address.city_id', $cityB->id);
 
         $user->refresh();
@@ -432,6 +586,47 @@ class AuthApiTest extends TestCase
             'province_id' => $provinceB->id,
             'city_id' => $cityB->id,
         ]);
+    }
+
+    public function test_verified_user_can_set_birthday_from_profile_update_when_currently_null(): void
+    {
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+            'birthday' => null,
+        ]);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->patchJson('/api/v1/auth/profile', [
+            'birthday' => '2014-05-06',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('user.birthday', '2014-05-06');
+
+        $user->refresh();
+        $this->assertSame('2014-05-06', $user->birthday?->toDateString());
+    }
+
+    public function test_register_requires_birthday(): void
+    {
+        [$region, $province, $city] = $this->createLocationHierarchy();
+
+        $response = $this->postJson('/api/v1/auth/register', [
+            'first_name' => 'Missing',
+            'last_name' => 'Birthday',
+            'gender' => 'male',
+            'blader_name' => 'missing-birthday',
+            'email' => 'missing-birthday@example.com',
+            'region_id' => $region->id,
+            'province_id' => $province->id,
+            'city_id' => $city->id,
+            'password' => 'password123',
+            'password_confirmation' => 'password123',
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['birthday']);
     }
 
     public function test_verified_user_can_remove_profile_image(): void

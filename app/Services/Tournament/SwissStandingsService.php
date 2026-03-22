@@ -317,7 +317,7 @@ class SwissStandingsService
         /** @var Collection<int, TournamentPlayer> $participants */
         $participants = TournamentPlayer::query()
             ->whereIn('id', $participantIds)
-            ->with('user')
+            ->with('playerProfile')
             ->orderByRaw('seed is null')
             ->orderBy('seed')
             ->orderBy('id')

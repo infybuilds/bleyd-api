@@ -28,11 +28,11 @@ class PublicBladerProfileResource extends JsonResource
     {
         return [
             'id'             => $this->id,
-            'username'       => $this->username,
+            'blader_name'    => $this->blader_name,
             'first_name'     => $this->first_name,
             'last_name'      => $this->last_name,
-            'city'           => $this->address?->city?->name,
-            'province'       => $this->address?->province?->name,
+            'city'           => $this->city?->name,
+            'province'       => $this->province?->name,
             'ranking_points' => $this->score ? (float) $this->score->points : 0.0,
             'wins'           => $this->score?->wins ?? 0,
             'losses'         => $this->score?->losses ?? 0,

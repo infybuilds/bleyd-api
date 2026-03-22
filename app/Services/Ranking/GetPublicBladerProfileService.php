@@ -2,22 +2,19 @@
 
 namespace App\Services\Ranking;
 
+use App\Models\PlayerProfile;
 use App\Models\RankingBoard;
 use App\Models\RankingScore;
-use App\Models\User;
 
 class GetPublicBladerProfileService
 {
     /**
-     * Resolve the active global duel ranking board and return the user's
+     * Resolve the active global duel ranking board and return the profile's
      * ranking score on it, or null when no board or score exists.
-     *
-     * The User model instance is mutated in-place to eager-load the address
-     * relationship so the caller can read city/province without an extra query.
      */
-    public function handle(User $user): ?RankingScore
+    public function handle(PlayerProfile $playerProfile): ?RankingScore
     {
-        $user->loadMissing(['address.city', 'address.province']);
+        $playerProfile->loadMissing(['city', 'province']);
 
         $board = RankingBoard::query()
             ->whereHas('ruleset', fn ($q) => $q->where('code', 'duel_ranking'))
@@ -30,7 +27,7 @@ class GetPublicBladerProfileService
         }
 
         return RankingScore::query()
-            ->where('user_id', $user->id)
+            ->where('player_profile_id', $playerProfile->id)
             ->where('leaderboard_id', $board->id)
             ->first();
     }

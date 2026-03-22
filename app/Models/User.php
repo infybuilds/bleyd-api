@@ -22,11 +22,11 @@ class User extends Authenticatable implements MustVerifyEmailContract
      * @var list<string>
      */
     protected $fillable = [
-        'name',
         'first_name',
         'last_name',
         'gender',
-        'username',
+        'birthday',
+        'blader_name',
         'profile_image_path',
         'email',
         'password',
@@ -50,6 +50,7 @@ class User extends Authenticatable implements MustVerifyEmailContract
         return [
             'email_verified_at' => 'datetime',
             'suspended_at' => 'datetime',
+            'birthday' => 'date',
             'password' => 'hashed',
         ];
     }
@@ -67,6 +68,11 @@ class User extends Authenticatable implements MustVerifyEmailContract
     public function tournamentRequests(): HasMany
     {
         return $this->hasMany(TournamentRequest::class, 'requester_user_id');
+    }
+
+    public function parentRequests(): HasMany
+    {
+        return $this->hasMany(ParentRequest::class, 'requester_user_id');
     }
 
     public function organizedTournaments(): HasMany
@@ -137,5 +143,20 @@ class User extends Authenticatable implements MustVerifyEmailContract
     public function rankingHistoryEntries(): HasMany
     {
         return $this->hasMany(RankingHistory::class);
+    }
+
+    public function childProfiles(): HasMany
+    {
+        return $this->hasMany(ChildProfile::class, 'parent_user_id');
+    }
+
+    public function playerProfiles(): HasMany
+    {
+        return $this->hasMany(PlayerProfile::class, 'owner_user_id');
+    }
+
+    public function accountPlayerProfile(): HasOne
+    {
+        return $this->hasOne(PlayerProfile::class, 'user_id');
     }
 }

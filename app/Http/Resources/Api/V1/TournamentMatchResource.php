@@ -62,8 +62,9 @@ class TournamentMatchResource extends JsonResource
 
                 return [
                     'id' => $this->participant1->id,
-                    'user_id' => $this->participant1->user_id,
+                    'user_id' => $this->participant1->player_profile_id,
                     'status' => $this->participant1->status,
+                    'blader_name' => $this->participant1->playerProfile?->blader_name,
                 ];
             }),
             'participant2' => $this->whenLoaded('participant2', function (): ?array {
@@ -73,8 +74,9 @@ class TournamentMatchResource extends JsonResource
 
                 return [
                     'id' => $this->participant2->id,
-                    'user_id' => $this->participant2->user_id,
+                    'user_id' => $this->participant2->player_profile_id,
                     'status' => $this->participant2->status,
+                    'blader_name' => $this->participant2->playerProfile?->blader_name,
                 ];
             }),
             'winner_player' => $this->whenLoaded('winnerPlayer', function (): ?array {
@@ -84,8 +86,9 @@ class TournamentMatchResource extends JsonResource
 
                 return [
                     'id' => $this->winnerPlayer->id,
-                    'user_id' => $this->winnerPlayer->user_id,
+                    'user_id' => $this->winnerPlayer->player_profile_id,
                     'status' => $this->winnerPlayer->status,
+                    'blader_name' => $this->winnerPlayer->playerProfile?->blader_name,
                 ];
             }),
             'next_match' => $this->whenLoaded('nextMatch', function (): ?array {

@@ -18,7 +18,7 @@ class StoreTournamentPlayerRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'user_id' => ['sometimes', 'integer', 'exists:users,id'],
+            'user_id' => ['sometimes', 'integer', 'exists:player_profiles,id'],
             'category_id' => ['sometimes', 'nullable', 'integer', 'exists:tournament_categories,id'],
             'payment_proof_path' => ['sometimes', 'nullable', 'string', 'max:255'],
             'status' => [

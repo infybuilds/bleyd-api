@@ -24,8 +24,7 @@ class TournamentRequestResource extends JsonResource
 
                 return [
                     'id' => $this->requesterUser->id,
-                    'name' => $this->requesterUser->name,
-                    'username' => $this->requesterUser->username,
+                    'blader_name' => $this->requesterUser->blader_name,
                     'email' => $this->requesterUser->email,
                 ];
             }),

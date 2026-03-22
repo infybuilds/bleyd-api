@@ -189,10 +189,9 @@ class TournamentStandingsService
 
         return [
             'id' => $participant->id,
-            'user_id' => $participant->user_id,
+            'user_id' => $participant->player_profile_id,
             'seed' => $participant->seed,
-            'username' => $participant->user?->username,
-            'name' => $participant->user?->name,
+            'blader_name' => $participant->playerProfile?->blader_name,
         ];
     }
 

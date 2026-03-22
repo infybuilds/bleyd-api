@@ -2,7 +2,7 @@
 
 namespace App\Services\Battle;
 
-use App\Models\User;
+use App\Models\PlayerProfile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Carbon;
 
@@ -12,16 +12,16 @@ class BattleInviteTokenService
 
     private const MAX_ISSUE_ATTEMPTS = 20;
 
-    public function issueFor(User $user): string
+    public function issueFor(PlayerProfile $playerProfile): string
     {
         $date = Carbon::now()->toDateString();
         $ttl = max(60, Carbon::now()->diffInSeconds(Carbon::now()->endOfDay(), false));
-        $userKey = $this->userKey((int) $user->id, $date);
+        $profileKey = $this->profileKey((int) $playerProfile->id, $date);
 
-        $existingCode = Cache::get($userKey);
+        $existingCode = Cache::get($profileKey);
         if (is_string($existingCode) && $existingCode !== '') {
-            $existingUserId = Cache::get($this->codeKey($existingCode, $date));
-            if ((int) $existingUserId === (int) $user->id) {
+            $existingProfileId = Cache::get($this->codeKey($existingCode, $date));
+            if ((int) $existingProfileId === (int) $playerProfile->id) {
                 return $existingCode;
             }
         }
@@ -29,12 +29,12 @@ class BattleInviteTokenService
         for ($attempt = 0; $attempt < self::MAX_ISSUE_ATTEMPTS; $attempt++) {
             $code = $this->generateCode();
             $codeKey = $this->codeKey($code, $date);
-            $added = Cache::add($codeKey, (int) $user->id, $ttl);
+            $added = Cache::add($codeKey, (int) $playerProfile->id, $ttl);
             if (! $added) {
                 continue;
             }
 
-            Cache::put($userKey, $code, $ttl);
+            Cache::put($profileKey, $code, $ttl);
 
             return $code;
         }
@@ -42,7 +42,7 @@ class BattleInviteTokenService
         throw new \RuntimeException('Unable to issue duel invite code.');
     }
 
-    public function resolve(string $token): ?User
+    public function resolve(string $token): ?PlayerProfile
     {
         $code = $this->normalizeCode($token);
         if ($code === null) {
@@ -50,12 +50,12 @@ class BattleInviteTokenService
         }
 
         $date = Carbon::now()->toDateString();
-        $userId = (int) Cache::get($this->codeKey($code, $date), 0);
-        if ($userId <= 0) {
+        $profileId = (int) Cache::get($this->codeKey($code, $date), 0);
+        if ($profileId <= 0) {
             return null;
         }
 
-        return User::query()->find($userId);
+        return PlayerProfile::query()->find($profileId);
     }
 
     private function normalizeCode(string $raw): ?string
@@ -91,8 +91,8 @@ class BattleInviteTokenService
         return "battle:duel-invite:code:{$date}:{$code}";
     }
 
-    private function userKey(int $userId, string $date): string
+    private function profileKey(int $playerProfileId, string $date): string
     {
-        return "battle:duel-invite:user:{$date}:{$userId}";
+        return "battle:duel-invite:profile:{$date}:{$playerProfileId}";
     }
 }

@@ -15,11 +15,10 @@ class DuelHistoryResource extends JsonResource
     {
         /** @var Battle $battle */
         $battle = $this->resource;
-        $actor = $request->user();
-        $actorId = $actor ? (int) $actor->id : 0;
+        $actorId = max(0, (int) $request->header('X-Resolved-Active-Player-Profile', '0'));
 
-        $isTarget = $actorId > 0 && (int) $battle->user_id === $actorId;
-        $opponent = $isTarget ? $battle->challenger : $battle->user;
+        $isTarget = $actorId > 0 && (int) $battle->player_profile_id === $actorId;
+        $opponent = $isTarget ? $battle->challengerProfile : $battle->playerProfile;
 
         return [
             'id' => $battle->id,
@@ -28,8 +27,7 @@ class DuelHistoryResource extends JsonResource
             'result' => $this->resolveActorResult($battle, $actorId),
             'opponent' => $opponent ? [
                 'id' => $opponent->id,
-                'username' => $opponent->username,
-                'name' => $opponent->name,
+                'blader_name' => $opponent->blader_name,
             ] : null,
             'points_delta' => $battle->actor_points_delta !== null
                 ? (float) $battle->actor_points_delta
@@ -51,11 +49,11 @@ class DuelHistoryResource extends JsonResource
             };
         }
 
-        if ((int) ($battle->winner_user_id ?? 0) === $actorId) {
+        if ((int) ($battle->winner_profile_id ?? 0) === $actorId) {
             return 'win';
         }
 
-        if ((int) ($battle->loser_user_id ?? 0) === $actorId) {
+        if ((int) ($battle->loser_profile_id ?? 0) === $actorId) {
             return 'loss';
         }
 

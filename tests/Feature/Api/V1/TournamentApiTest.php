@@ -10,6 +10,7 @@ use App\Models\TournamentPlayer;
 use App\Models\TournamentRegistration;
 use App\Models\TournamentType;
 use App\Models\User;
+use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -188,6 +189,45 @@ class TournamentApiTest extends TestCase
         ]);
     }
 
+    public function test_authenticated_user_cannot_change_tournament_format_after_creation(): void
+    {
+        $user = $this->createActiveOrganizer();
+        Sanctum::actingAs($user);
+
+        $singleStage = TournamentType::query()->create(['name' => 'single_stage']);
+        $doubleStage = TournamentType::query()->create(['name' => 'double_stage']);
+        $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+        $singleElimination = TournamentFormat::query()->create(['name' => 'single_elimination']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $user->id,
+            'type_id' => $singleStage->id,
+            'format_id' => $swiss->id,
+            'title' => 'Locked Format Cup',
+            'status' => 'draft',
+        ]);
+
+        $response = $this->patchJson("/api/v1/tournaments/{$tournament->id}", [
+            'type_name' => 'double_stage',
+            'format_name' => 'single_elimination',
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['type_name', 'format_name']);
+
+        $this->assertDatabaseHas('tournaments', [
+            'id' => $tournament->id,
+            'type_id' => $singleStage->id,
+            'format_id' => $swiss->id,
+        ]);
+
+        $this->assertDatabaseMissing('tournaments', [
+            'id' => $tournament->id,
+            'type_id' => $doubleStage->id,
+            'format_id' => $singleElimination->id,
+        ]);
+    }
+
     public function test_organizer_can_remove_existing_tournament_banner(): void
     {
         Storage::fake('public');
@@ -345,6 +385,7 @@ class TournamentApiTest extends TestCase
     {
         $organizer = User::factory()->create();
         $viewer = User::factory()->create();
+        $viewerProfileId = $this->ensureAccountProfileId($viewer);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -363,6 +404,7 @@ class TournamentApiTest extends TestCase
         $player = TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $viewer->id,
+            'player_profile_id' => $viewerProfileId,
             'status' => 'pending',
         ]);
 
@@ -383,6 +425,7 @@ class TournamentApiTest extends TestCase
     {
         $organizer = User::factory()->create();
         $viewer = User::factory()->create();
+        $viewerProfileId = $this->ensureAccountProfileId($viewer);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -401,6 +444,7 @@ class TournamentApiTest extends TestCase
         TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $viewer->id,
+            'player_profile_id' => $viewerProfileId,
             'status' => 'active',
             'checked_in_at' => now(),
             'checked_in_by' => $viewer->id,
@@ -413,6 +457,34 @@ class TournamentApiTest extends TestCase
             ->assertJsonPath('data.viewer_can_open', true)
             ->assertJsonPath('data.viewer_requires_check_in', false)
             ->assertJsonPath('data.viewer_waiting_for_admin_check_in', false);
+    }
+
+    public function test_authenticated_viewer_can_list_public_tournaments_without_active_profile_abort(): void
+    {
+        $organizer = User::factory()->create();
+        $viewer = User::factory()->create();
+        $viewerProfileId = $this->ensureAccountProfileId($viewer);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Viewer List Cup',
+            'status' => 'registration_open',
+        ]);
+
+        $player = TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $viewer->id,
+            'player_profile_id' => $viewerProfileId,
+            'status' => 'active',
+        ]);
+
+        Sanctum::actingAs($viewer);
+
+        $this->getJson('/api/v1/tournaments')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $tournament->id)
+            ->assertJsonPath('data.0.viewer_player.id', $player->id)
+            ->assertJsonPath('data.0.viewer_player.status', 'active');
     }
 
     public function test_duplicate_tournament_slug_is_rejected_on_create(): void
@@ -451,5 +523,12 @@ class TournamentApiTest extends TestCase
         ]);
 
         return $user;
+    }
+
+    private function ensureAccountProfileId(User $user): int
+    {
+        return (int) app(PlayerProfileSyncService::class)
+            ->ensureAccountProfileFor($user)
+            ->id;
     }
 }

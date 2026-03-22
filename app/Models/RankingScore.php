@@ -33,4 +33,9 @@ class RankingScore extends Model
     {
         return $this->belongsTo(User::class);
     }
+
+    public function playerProfile(): BelongsTo
+    {
+        return $this->belongsTo(PlayerProfile::class, 'player_profile_id');
+    }
 }

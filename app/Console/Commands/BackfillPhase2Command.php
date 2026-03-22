@@ -560,15 +560,13 @@ class BackfillPhase2Command extends Command
             $payload = [];
             foreach ($rows as $row) {
                 $id = (int) $row->id;
-                $name = $this->cleanString($row->name) ?? "Legacy User {$id}";
+                $bladerName = $this->cleanString($row->username);
                 $email = $this->cleanString($row->email) ?? "legacy-user-{$id}@example.invalid";
-                $username = $this->cleanString($row->username);
                 $password = $this->cleanString($row->password) ?? '$2y$12$r6hNqTR0Enwkg6fAiIkbKuQxmsR4yqf3tM9YJgM0V0Yw4f6imHCQm';
 
                 $payload[] = [
                     'id' => $id,
-                    'name' => $name,
-                    'username' => $username,
+                    'blader_name' => $bladerName,
                     'email' => $email,
                     'email_verified_at' => $this->toDateTime($row->email_verified_at),
                     'password' => $password,
@@ -582,7 +580,7 @@ class BackfillPhase2Command extends Command
                 $this->target()->table('users')->upsert(
                     $payload,
                     ['id'],
-                    ['name', 'username', 'email', 'email_verified_at', 'password', 'remember_token', 'created_at', 'updated_at']
+                    ['blader_name', 'email', 'email_verified_at', 'password', 'remember_token', 'created_at', 'updated_at']
                 );
             }
 

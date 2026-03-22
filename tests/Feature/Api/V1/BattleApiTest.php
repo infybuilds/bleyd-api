@@ -17,16 +17,16 @@ class BattleApiTest extends TestCase
     public function test_verified_user_can_request_daily_battle_invite_token(): void
     {
         $user = User::factory()->create([
-            'username' => 'invite-owner',
+            'blader_name' => 'invite-owner',
         ]);
         Sanctum::actingAs($user);
 
         $response = $this->getJson('/api/v1/duels/invite');
 
         $response->assertOk()
-            ->assertJsonPath('data.username', 'invite-owner')
+            ->assertJsonPath('data.blader_name', 'invite-owner')
             ->assertJsonStructure([
-                'data' => ['invite_token', 'invite_url', 'username'],
+                'data' => ['invite_token', 'invite_url', 'blader_name'],
             ]);
         $this->assertStringContainsString('duel_invite=', (string) $response->json('data.invite_url'));
 
@@ -72,12 +72,12 @@ class BattleApiTest extends TestCase
     {
         $challenger = User::factory()->create();
         $target = User::factory()->create([
-            'username' => 'target-player',
+            'blader_name' => 'target-player',
         ]);
         Sanctum::actingAs($challenger);
 
         $response = $this->postJson('/api/v1/duels/challenges', [
-            'username' => 'target-player',
+            'blader_name' => 'target-player',
         ]);
 
         $response->assertCreated()
@@ -90,23 +90,23 @@ class BattleApiTest extends TestCase
     public function test_user_cannot_challenge_self(): void
     {
         $user = User::factory()->create([
-            'username' => 'self-user',
+            'blader_name' => 'self-user',
         ]);
         Sanctum::actingAs($user);
 
         $response = $this->postJson('/api/v1/duels/challenges', [
-            'username' => 'self-user',
+            'blader_name' => 'self-user',
         ]);
 
         $response->assertUnprocessable()
-            ->assertJsonValidationErrors(['username']);
+            ->assertJsonValidationErrors(['blader_name']);
     }
 
     public function test_cannot_create_challenge_when_one_user_has_active_battle(): void
     {
         $challenger = User::factory()->create();
         $target = User::factory()->create([
-            'username' => 'already-in-battle',
+            'blader_name' => 'already-in-battle',
         ]);
         $other = User::factory()->create();
 
@@ -121,7 +121,7 @@ class BattleApiTest extends TestCase
         Sanctum::actingAs($challenger);
 
         $response = $this->postJson('/api/v1/duels/challenges', [
-            'username' => 'already-in-battle',
+            'blader_name' => 'already-in-battle',
         ]);
 
         $response->assertUnprocessable()
@@ -132,7 +132,7 @@ class BattleApiTest extends TestCase
     {
         $challenger = User::factory()->create();
         $target = User::factory()->create([
-            'username' => 'stale-target',
+            'blader_name' => 'stale-target',
         ]);
         $other = User::factory()->create();
 
@@ -152,7 +152,7 @@ class BattleApiTest extends TestCase
         Sanctum::actingAs($challenger);
 
         $response = $this->postJson('/api/v1/duels/challenges', [
-            'username' => 'stale-target',
+            'blader_name' => 'stale-target',
         ]);
 
         $response->assertCreated()
@@ -172,7 +172,7 @@ class BattleApiTest extends TestCase
 
         $challenger = User::factory()->create();
         $target = User::factory()->create([
-            'username' => 'stale-ready-target',
+            'blader_name' => 'stale-ready-target',
         ]);
         $other = User::factory()->create();
 
@@ -191,7 +191,7 @@ class BattleApiTest extends TestCase
         Sanctum::actingAs($challenger);
 
         $response = $this->postJson('/api/v1/duels/challenges', [
-            'username' => 'stale-ready-target',
+            'blader_name' => 'stale-ready-target',
         ]);
 
         $response->assertCreated()
@@ -211,7 +211,7 @@ class BattleApiTest extends TestCase
 
         $challenger = User::factory()->create();
         $target = User::factory()->create([
-            'username' => 'fresh-ready-target',
+            'blader_name' => 'fresh-ready-target',
         ]);
         $other = User::factory()->create();
 
@@ -226,7 +226,7 @@ class BattleApiTest extends TestCase
         Sanctum::actingAs($challenger);
 
         $response = $this->postJson('/api/v1/duels/challenges', [
-            'username' => 'fresh-ready-target',
+            'blader_name' => 'fresh-ready-target',
         ]);
 
         $response->assertUnprocessable()
@@ -239,7 +239,7 @@ class BattleApiTest extends TestCase
 
         $challenger = User::factory()->create();
         $target = User::factory()->create([
-            'username' => 'stale-finalizing-target',
+            'blader_name' => 'stale-finalizing-target',
         ]);
         $other = User::factory()->create();
 
@@ -263,7 +263,7 @@ class BattleApiTest extends TestCase
         Sanctum::actingAs($challenger);
 
         $response = $this->postJson('/api/v1/duels/challenges', [
-            'username' => 'stale-finalizing-target',
+            'blader_name' => 'stale-finalizing-target',
         ]);
 
         $response->assertCreated()
@@ -283,7 +283,7 @@ class BattleApiTest extends TestCase
 
         $challenger = User::factory()->create();
         $target = User::factory()->create([
-            'username' => 'fresh-finalizing-target',
+            'blader_name' => 'fresh-finalizing-target',
         ]);
         $other = User::factory()->create();
 
@@ -303,7 +303,7 @@ class BattleApiTest extends TestCase
         Sanctum::actingAs($challenger);
 
         $response = $this->postJson('/api/v1/duels/challenges', [
-            'username' => 'fresh-finalizing-target',
+            'blader_name' => 'fresh-finalizing-target',
         ]);
 
         $response->assertUnprocessable()
@@ -322,7 +322,7 @@ class BattleApiTest extends TestCase
     public function test_duel_challenge_endpoint_returns_json_401_when_unauthenticated(): void
     {
         $response = $this->post('/api/v1/duels/challenges', [
-            'username' => 'non-existent',
+            'blader_name' => 'non-existent',
         ]);
 
         $response->assertStatus(401);

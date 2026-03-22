@@ -78,9 +78,12 @@ class TournamentResource extends JsonResource
 
                 return [
                     'registration_type' => $this->registration->registration_type,
+                    'fee_type' => $this->registration->fee_type,
+                    'require_payment' => $this->registration->require_payment,
                     'require_check_in' => $this->registration->require_check_in,
                     'check_in_admin_only' => $this->registration->check_in_admin_only,
                     'check_in_duration' => $this->registration->check_in_duration,
+                    'is_tentative' => $this->registration->is_tentative,
                 ];
             }),
             'viewer_can_open' => $viewerCanOpen,
@@ -104,11 +107,10 @@ class TournamentResource extends JsonResource
 
                 return [
                     'id' => $this->organizerUser->id,
-                    'name' => $this->organizerUser->name,
+                    'blader_name' => $this->organizerUser->blader_name,
                     'first_name' => $this->organizerUser->first_name,
                     'last_name' => $this->organizerUser->last_name,
                     'gender' => $this->organizerUser->gender,
-                    'username' => $this->organizerUser->username,
                     'email' => $this->organizerUser->email,
                 ];
             }),

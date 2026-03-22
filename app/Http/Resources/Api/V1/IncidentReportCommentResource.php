@@ -25,8 +25,7 @@ class IncidentReportCommentResource extends JsonResource
 
                 return [
                     'id' => $this->authorUser->id,
-                    'name' => $this->authorUser->name,
-                    'username' => $this->authorUser->username,
+                    'blader_name' => $this->authorUser->blader_name,
                 ];
             }),
             'created_at' => $this->created_at,

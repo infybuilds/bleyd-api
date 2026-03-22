@@ -3,8 +3,8 @@
 namespace App\Services\Ranking;
 
 use App\Models\RankingBoard;
+use App\Models\PlayerProfile;
 use App\Models\RankingScore;
-use App\Models\User;
 use Illuminate\Pagination\CursorPaginator;
 
 class ListRankingBoardScoresService
@@ -33,31 +33,31 @@ class ListRankingBoardScoresService
             if ($qualifiedSortBy !== 'ranking_scores.points') {
                 $query->orderByDesc('ranking_scores.points');
             }
-            $query
-                ->orderByDesc('ranking_scores.wins')
-                ->orderBy('ranking_scores.losses')
-                ->orderByDesc('ranking_scores.last_activity_at')
-                ->orderBy('users.id')
-                ->orderBy('ranking_scores.id');
+                $query
+                    ->orderByDesc('ranking_scores.wins')
+                    ->orderBy('ranking_scores.losses')
+                    ->orderByDesc('ranking_scores.last_activity_at')
+                    ->orderBy('player_profiles.id')
+                    ->orderBy('ranking_scores.id');
         };
 
         $topScoreIds = RankingScore::query()
-            ->join('users', 'users.id', '=', 'ranking_scores.user_id')
+            ->join('player_profiles', 'player_profiles.id', '=', 'ranking_scores.player_profile_id')
             ->where('ranking_scores.leaderboard_id', $board->id)
             ->tap($applyTiebreakers)
             ->limit(self::MAX_BOARD_SCORES)
             ->pluck('ranking_scores.id');
 
         return RankingScore::query()
-            ->join('users', 'users.id', '=', 'ranking_scores.user_id')
-            ->select('ranking_scores.*', 'users.id as user_reg_id')
+            ->join('player_profiles', 'player_profiles.id', '=', 'ranking_scores.player_profile_id')
+            ->select('ranking_scores.*', 'player_profiles.id as profile_reg_id')
             ->where('ranking_scores.leaderboard_id', $board->id)
             ->when(
                 $topScoreIds->isNotEmpty(),
                 fn ($query) => $query->whereIn('ranking_scores.id', $topScoreIds->all()),
                 fn ($query) => $query->whereRaw('1 = 0')
             )
-            ->with(['user.address.city', 'user.address.province'])
+            ->with(['playerProfile.city', 'playerProfile.province'])
             ->tap($applyTiebreakers)
             ->cursorPaginate($perPage);
     }
@@ -66,19 +66,20 @@ class ListRankingBoardScoresService
     {
         $now = now();
 
-        User::query()
-            ->select('users.id')
-            ->whereDoesntHave('roles', function ($query): void {
+        PlayerProfile::query()
+            ->select(['player_profiles.id', 'player_profiles.user_id'])
+            ->whereDoesntHave('owner.roles', function ($query): void {
                 $query->whereIn('name', ['admin', 'moderator']);
             })
             ->whereDoesntHave('rankingScores', function ($query) use ($board): void {
                 $query->where('leaderboard_id', (int) $board->id);
             })
-            ->orderBy('users.id')
-            ->chunkById(500, function ($users) use ($board, $now): void {
-                $rows = $users->map(fn ($user): array => [
+            ->orderBy('player_profiles.id')
+            ->chunkById(500, function ($profiles) use ($board, $now): void {
+                $rows = $profiles->map(fn ($profile): array => [
                     'leaderboard_id' => (int) $board->id,
-                    'user_id' => (int) $user->id,
+                    'user_id' => $profile->user_id !== null ? (int) $profile->user_id : null,
+                    'player_profile_id' => (int) $profile->id,
                     'created_at' => $now,
                     'updated_at' => $now,
                 ])->all();
@@ -86,6 +87,6 @@ class ListRankingBoardScoresService
                 if ($rows !== []) {
                     RankingScore::query()->insertOrIgnore($rows);
                 }
-            }, 'id');
+            }, 'player_profiles.id', 'id');
     }
 }

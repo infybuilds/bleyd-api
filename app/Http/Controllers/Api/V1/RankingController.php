@@ -104,14 +104,14 @@ class RankingController extends Controller
 
         $query = RankingHistory::query()
             ->where('leaderboard_id', $board->id)
-            ->with('user');
+            ->with('playerProfile');
 
         if (array_key_exists('source_type', $filters)) {
             $query->where('source_type', $filters['source_type']);
         }
 
         if (array_key_exists('user_id', $filters)) {
-            $query->where('user_id', $filters['user_id']);
+            $query->where('player_profile_id', $filters['user_id']);
         }
 
         if (array_key_exists('from', $filters)) {

@@ -46,6 +46,7 @@ class RbacSeeder extends Seeder
                 'incident.report.read',
             ],
             'moderator' => [],
+            'parent' => [],
             'player' => [],
         ];
 

@@ -3,6 +3,8 @@
 namespace App\Services\Battle;
 
 use App\Models\PlayerProfile;
+use App\Models\User;
+use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Carbon;
 
@@ -12,8 +14,16 @@ class BattleInviteTokenService
 
     private const MAX_ISSUE_ATTEMPTS = 20;
 
-    public function issueFor(PlayerProfile $playerProfile): string
+    public function __construct(
+        private readonly PlayerProfileSyncService $playerProfileSyncService
+    ) {}
+
+    public function issueFor(PlayerProfile|User $playerProfile): string
     {
+        if ($playerProfile instanceof User) {
+            $playerProfile = $this->playerProfileSyncService->ensureAccountProfileFor($playerProfile);
+        }
+
         $date = Carbon::now()->toDateString();
         $ttl = max(60, Carbon::now()->diffInSeconds(Carbon::now()->endOfDay(), false));
         $profileKey = $this->profileKey((int) $playerProfile->id, $date);

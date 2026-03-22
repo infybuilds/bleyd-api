@@ -33,6 +33,8 @@ class UpdateProfileRequest extends FormRequest
             'gender' => ['sometimes', Rule::in(['male', 'female', 'do_not_specify'])],
             'birthday' => ['sometimes', 'date', 'before_or_equal:today'],
             'blader_name' => ['prohibited'],
+            'profile_image' => ['sometimes', 'file', 'image', 'max:5120'],
+            'remove_profile_image' => ['sometimes', 'boolean'],
             'region_id' => ['sometimes', 'integer', Rule::exists('regions', 'id')->where('is_active', true)],
             'province_id' => ['sometimes', 'integer', Rule::exists('provinces', 'id')->where('is_active', true)],
             'city_id' => ['sometimes', 'integer', Rule::exists('cities', 'id')->where('is_active', true)],

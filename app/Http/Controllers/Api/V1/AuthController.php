@@ -39,7 +39,7 @@ class AuthController extends Controller
         $payload = $request->validated();
         $location = $request->resolvedLocation();
 
-        $user = DB::transaction(function () use ($payload, $location): User {
+        $user = DB::transaction(function () use ($payload, $location, $request): User {
             $user = User::query()->create([
                 'first_name' => trim((string) $payload['first_name']),
                 'last_name' => trim((string) $payload['last_name']),
@@ -56,6 +56,13 @@ class AuthController extends Controller
                 'province_id' => $location['province_id'],
                 'city_id' => $location['city_id'],
             ]);
+
+            if ($request->hasFile('profile_image')) {
+                $user->profile_image_path = $request
+                    ->file('profile_image')
+                    ?->store("profile-images/{$user->id}", 'public');
+                $user->save();
+            }
 
             $playerRole = Role::findOrCreate('player', 'sanctum');
             $user->assignRole($playerRole);
@@ -129,18 +136,30 @@ class AuthController extends Controller
         ]);
     }
 
-    public function verifyEmail(Request $request, int $id, string $hash): RedirectResponse
+    public function verifyEmail(Request $request, int $id, string $hash): JsonResponse|RedirectResponse
     {
         $frontendLogin = rtrim((string) config('app.frontend_url', 'http://localhost:5173'), '/').'/login';
         $user = User::query()->find($id);
 
         if (! $user || ! hash_equals((string) $hash, sha1($user->getEmailForVerification()))) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'message' => 'Invalid verification link.',
+                ], 422);
+            }
+
             return redirect($frontendLogin.'?verified=invalid');
         }
 
         if (! $user->hasVerifiedEmail()) {
             $user->markEmailAsVerified();
             event(new Verified($user));
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'message' => 'Email verified successfully.',
+            ]);
         }
 
         return redirect($frontendLogin.'?verified=1');
@@ -186,10 +205,48 @@ class AuthController extends Controller
             $childProfile = $activeProfile->childProfile()->first();
             abort_if(! $childProfile instanceof ChildProfile, 404);
             $this->applyChildProfilePayload($childProfile, $payload, $resolvedLocation);
+
+            if ($request->boolean('remove_profile_image')) {
+                if ($childProfile->profile_image_path) {
+                    Storage::disk('public')->delete($childProfile->profile_image_path);
+                }
+
+                $childProfile->profile_image_path = null;
+            }
+
+            if ($request->hasFile('profile_image')) {
+                if ($childProfile->profile_image_path) {
+                    Storage::disk('public')->delete($childProfile->profile_image_path);
+                }
+
+                $childProfile->profile_image_path = $request
+                    ->file('profile_image')
+                    ?->store("profile-images/children/{$childProfile->id}", 'public');
+            }
+
             $childProfile->save();
             $this->playerProfileSyncService->syncChildProfile($childProfile->fresh());
         } else {
             $this->applyAccountProfilePayload($user, $payload, $resolvedLocation);
+
+            if ($request->boolean('remove_profile_image')) {
+                if ($user->profile_image_path) {
+                    Storage::disk('public')->delete($user->profile_image_path);
+                }
+
+                $user->profile_image_path = null;
+            }
+
+            if ($request->hasFile('profile_image')) {
+                if ($user->profile_image_path) {
+                    Storage::disk('public')->delete($user->profile_image_path);
+                }
+
+                $user->profile_image_path = $request
+                    ->file('profile_image')
+                    ?->store("profile-images/{$user->id}", 'public');
+            }
+
             $user->save();
             $this->playerProfileSyncService->ensureAccountProfileFor($user->fresh());
         }

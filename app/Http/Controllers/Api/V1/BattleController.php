@@ -16,6 +16,7 @@ use App\Models\IncidentReport;
 use App\Models\PlayerProfile;
 use App\Models\User;
 use App\Services\Auth\ActivePlayerProfileResolver;
+use App\Services\Auth\PlayerProfileSyncService;
 use App\Services\Battle\BattleFinalizationService;
 use App\Services\Battle\BattleInviteTokenService;
 use Illuminate\Http\JsonResponse;
@@ -44,6 +45,7 @@ class BattleController extends Controller
         private readonly BattleInviteTokenService $inviteTokens,
         private readonly BattleFinalizationService $finalizer,
         private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
+        private readonly PlayerProfileSyncService $playerProfileSyncService,
     )
     {
     }
@@ -649,6 +651,13 @@ class BattleController extends Controller
 
         $bladerName = (string) ($payload['blader_name'] ?? '');
         $target = PlayerProfile::query()->where('blader_name', $bladerName)->first();
+
+        if (! $target) {
+            $targetUser = User::query()->where('blader_name', $bladerName)->first();
+            if ($targetUser instanceof User) {
+                $target = $this->playerProfileSyncService->ensureAccountProfileFor($targetUser);
+            }
+        }
 
         if (! $target) {
             throw ValidationException::withMessages([

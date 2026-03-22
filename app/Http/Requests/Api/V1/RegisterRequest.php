@@ -31,6 +31,7 @@ class RegisterRequest extends FormRequest
             'blader_name' => ['required', 'string', 'max:255', Rule::unique('users', 'blader_name')],
             'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
+            'profile_image' => ['sometimes', 'file', 'image', 'max:5120'],
             'region_id' => ['required', 'integer', Rule::exists('regions', 'id')->where('is_active', true)],
             'province_id' => ['required', 'integer', Rule::exists('provinces', 'id')->where('is_active', true)],
             'city_id' => ['required', 'integer', Rule::exists('cities', 'id')->where('is_active', true)],

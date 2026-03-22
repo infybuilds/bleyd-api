@@ -41,6 +41,7 @@ return [
         'Authorization',
         'X-Requested-With',
         'X-XSRF-TOKEN',
+        'X-Active-Player-Profile',
         'Accept',
         'Last-Event-ID',
     ],

@@ -18,6 +18,16 @@ class UpdateTournamentRequest extends FormRequest
      */
     public function rules(): array
     {
+        $tournament = $this->route('tournament');
+        $enforceFutureOrTodayStartDate = ! (
+            $tournament instanceof Tournament
+            && in_array(
+                strtolower((string) $tournament->status),
+                ['ongoing', 'completed', 'cancelled'],
+                true
+            )
+        );
+
         return [
             'category_id' => ['sometimes', 'nullable', 'integer', 'exists:tournament_categories,id'],
             'type_id' => ['sometimes', 'nullable', 'integer', 'exists:tournament_types,id'],
@@ -56,7 +66,12 @@ class UpdateTournamentRequest extends FormRequest
                     'cancelled',
                 ]),
             ],
-            'starts_at' => ['sometimes', 'nullable', 'date'],
+            'starts_at' => [
+                'sometimes',
+                'nullable',
+                'date',
+                Rule::when($enforceFutureOrTodayStartDate, ['after_or_equal:today']),
+            ],
             'ends_at' => ['sometimes', 'nullable', 'date', 'after_or_equal:starts_at'],
             'max_players' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'has_placement_matches' => ['sometimes', 'boolean'],

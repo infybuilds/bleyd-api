@@ -52,7 +52,7 @@ class StoreTournamentRequest extends FormRequest
                     'cancelled',
                 ]),
             ],
-            'starts_at' => ['nullable', 'date'],
+            'starts_at' => ['nullable', 'date', 'after_or_equal:today'],
             'ends_at' => ['nullable', 'date', 'after_or_equal:starts_at'],
             'max_players' => ['nullable', 'integer', 'min:1'],
             'has_placement_matches' => ['sometimes', 'boolean'],

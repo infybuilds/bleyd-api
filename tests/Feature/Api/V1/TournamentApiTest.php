@@ -22,6 +22,49 @@ class TournamentApiTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_tournament_index_defaults_to_upcoming_scope(): void
+    {
+        $organizer = User::factory()->create();
+
+        $upcomingFuture = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Upcoming Future Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDays(2),
+        ]);
+
+        $upcomingWithoutDate = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Upcoming No Date Cup',
+            'status' => 'draft',
+            'starts_at' => null,
+        ]);
+
+        $startedButNotHistorical = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Started Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->subHour(),
+        ]);
+
+        $completed = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Completed Cup',
+            'status' => 'completed',
+            'starts_at' => now()->subDay(),
+        ]);
+
+        $response = $this->getJson('/api/v1/tournaments?per_page=100');
+
+        $response->assertOk();
+        $ids = collect($response->json('data'))->pluck('id')->map(static fn ($id): int => (int) $id);
+
+        $this->assertTrue($ids->contains((int) $upcomingFuture->id));
+        $this->assertTrue($ids->contains((int) $upcomingWithoutDate->id));
+        $this->assertFalse($ids->contains((int) $startedButNotHistorical->id));
+        $this->assertFalse($ids->contains((int) $completed->id));
+    }
+
     public function test_can_list_tournaments_with_filters_and_search(): void
     {
         $organizer = User::factory()->create();
@@ -55,6 +98,179 @@ class TournamentApiTest extends TestCase
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.title', 'Alpha Cup')
             ->assertJsonPath('data.0.status', 'ongoing');
+    }
+
+    public function test_tournament_scope_ongoing_returns_started_or_ongoing_non_historical_items(): void
+    {
+        $organizer = User::factory()->create();
+
+        $ongoingByStatus = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Ongoing By Status',
+            'status' => 'ongoing',
+            'starts_at' => now()->addDay(),
+        ]);
+
+        $startedByDate = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Started By Date',
+            'status' => 'registration_open',
+            'starts_at' => now()->subHour(),
+        ]);
+
+        $upcoming = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Upcoming Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDay(),
+        ]);
+
+        $historical = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Historical Cup',
+            'status' => 'completed',
+            'starts_at' => now()->subDays(2),
+        ]);
+
+        $response = $this->getJson('/api/v1/tournaments?scope=ongoing&per_page=100');
+
+        $response->assertOk();
+        $ids = collect($response->json('data'))->pluck('id')->map(static fn ($id): int => (int) $id);
+
+        $this->assertTrue($ids->contains((int) $ongoingByStatus->id));
+        $this->assertTrue($ids->contains((int) $startedByDate->id));
+        $this->assertFalse($ids->contains((int) $upcoming->id));
+        $this->assertFalse($ids->contains((int) $historical->id));
+    }
+
+    public function test_tournament_scope_joined_requires_auth_and_returns_only_joined_non_historical_items(): void
+    {
+        $organizer = User::factory()->create();
+        $viewer = User::factory()->create();
+        $viewerProfileId = $this->ensureAccountProfileId($viewer);
+
+        $joinedActive = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Joined Active Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDay(),
+        ]);
+
+        $joinedHistorical = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Joined Historical Cup',
+            'status' => 'completed',
+            'starts_at' => now()->subDays(2),
+        ]);
+
+        $notJoined = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Not Joined Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDays(2),
+        ]);
+
+        TournamentPlayer::query()->create([
+            'tournament_id' => $joinedActive->id,
+            'user_id' => $viewer->id,
+            'player_profile_id' => $viewerProfileId,
+            'status' => 'active',
+        ]);
+
+        TournamentPlayer::query()->create([
+            'tournament_id' => $joinedHistorical->id,
+            'user_id' => $viewer->id,
+            'player_profile_id' => $viewerProfileId,
+            'status' => 'active',
+        ]);
+
+        $guestResponse = $this->getJson('/api/v1/tournaments?scope=joined');
+        $guestResponse->assertOk()
+            ->assertJsonCount(0, 'data')
+            ->assertJsonPath('meta.total', 0);
+
+        Sanctum::actingAs($viewer);
+
+        $response = $this->getJson('/api/v1/tournaments?scope=joined&per_page=100');
+
+        $response->assertOk();
+        $ids = collect($response->json('data'))->pluck('id')->map(static fn ($id): int => (int) $id);
+
+        $this->assertTrue($ids->contains((int) $joinedActive->id));
+        $this->assertFalse($ids->contains((int) $joinedHistorical->id));
+        $this->assertFalse($ids->contains((int) $notJoined->id));
+    }
+
+    public function test_tournament_scope_your_returns_only_own_non_historical_items(): void
+    {
+        $owner = User::factory()->create();
+        $otherOrganizer = User::factory()->create();
+
+        $ownerActive = Tournament::query()->create([
+            'organizer_user_id' => $owner->id,
+            'title' => 'Owner Active Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDay(),
+        ]);
+
+        $ownerHistorical = Tournament::query()->create([
+            'organizer_user_id' => $owner->id,
+            'title' => 'Owner Historical Cup',
+            'status' => 'completed',
+            'starts_at' => now()->subDays(3),
+        ]);
+
+        $otherOrganizerActive = Tournament::query()->create([
+            'organizer_user_id' => $otherOrganizer->id,
+            'title' => 'Other Organizer Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDays(2),
+        ]);
+
+        Sanctum::actingAs($owner);
+
+        $response = $this->getJson('/api/v1/tournaments?scope=your&per_page=100');
+
+        $response->assertOk();
+        $ids = collect($response->json('data'))->pluck('id')->map(static fn ($id): int => (int) $id);
+
+        $this->assertTrue($ids->contains((int) $ownerActive->id));
+        $this->assertFalse($ids->contains((int) $ownerHistorical->id));
+        $this->assertFalse($ids->contains((int) $otherOrganizerActive->id));
+    }
+
+    public function test_tournament_index_clamps_page_to_last_page_when_out_of_range(): void
+    {
+        $organizer = User::factory()->create();
+
+        Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Clamp One',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDay(),
+        ]);
+
+        Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Clamp Two',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDays(2),
+        ]);
+
+        Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Clamp Three',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDays(3),
+        ]);
+
+        $response = $this->getJson('/api/v1/tournaments?scope=upcoming&per_page=2&page=5');
+
+        $response->assertOk()
+            ->assertJsonPath('meta.current_page', 2)
+            ->assertJsonPath('meta.last_page', 2)
+            ->assertJsonPath('meta.total', 3)
+            ->assertJsonCount(1, 'data');
     }
 
     public function test_can_show_tournament_details(): void
@@ -123,6 +339,20 @@ class TournamentApiTest extends TestCase
         ]);
     }
 
+    public function test_organizer_cannot_create_tournament_with_past_start_date(): void
+    {
+        $user = $this->createActiveOrganizer();
+        Sanctum::actingAs($user);
+
+        $response = $this->postJson('/api/v1/tournaments', [
+            'title' => 'Past Date Cup',
+            'starts_at' => now()->subDay()->toDateString(),
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['starts_at']);
+    }
+
     public function test_organizer_can_create_tournament_with_banner_upload(): void
     {
         Storage::fake('public');
@@ -187,6 +417,50 @@ class TournamentApiTest extends TestCase
         $this->assertDatabaseMissing('tournaments', [
             'id' => $tournament->id,
         ]);
+    }
+
+    public function test_updating_draft_tournament_rejects_past_start_date(): void
+    {
+        $user = $this->createActiveOrganizer();
+        Sanctum::actingAs($user);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $user->id,
+            'title' => 'Draft Update Date Cup',
+            'status' => 'draft',
+            'starts_at' => now()->addDay(),
+        ]);
+
+        $response = $this->patchJson("/api/v1/tournaments/{$tournament->id}", [
+            'starts_at' => now()->subDay()->toDateString(),
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['starts_at']);
+    }
+
+    public function test_updating_ongoing_tournament_allows_past_start_date(): void
+    {
+        $user = $this->createActiveOrganizer();
+        Sanctum::actingAs($user);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $user->id,
+            'title' => 'Ongoing Update Date Cup',
+            'status' => 'ongoing',
+            'starts_at' => now()->subHours(2),
+        ]);
+
+        $pastDate = now()->subDays(2)->toDateString();
+
+        $response = $this->patchJson("/api/v1/tournaments/{$tournament->id}", [
+            'starts_at' => $pastDate,
+        ]);
+
+        $response->assertOk();
+
+        $updated = $tournament->fresh();
+        $this->assertSame($pastDate, $updated?->starts_at?->toDateString());
     }
 
     public function test_authenticated_user_cannot_change_tournament_format_after_creation(): void

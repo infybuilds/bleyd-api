@@ -13,6 +13,7 @@ use App\Models\TournamentPlayer;
 use App\Models\TournamentType;
 use App\Models\User;
 use App\Services\Auth\ActivePlayerProfileResolver;
+use App\Services\Tournament\ListTournamentsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -24,53 +25,14 @@ use Illuminate\Support\Facades\Storage;
 class TournamentController extends Controller
 {
     public function __construct(
-        private readonly ActivePlayerProfileResolver $activePlayerProfileResolver
+        private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
+        private readonly ListTournamentsService $listTournamentsService,
     ) {}
 
     public function index(Request $request): AnonymousResourceCollection
     {
-        $query = Tournament::query()
-            ->with(['organizerUser', 'category', 'type', 'format', 'registration', 'city'])
-            ->withCount('players');
+        $tournaments = $this->listTournamentsService->handle($request);
 
-        if ($status = $request->string('status')->toString()) {
-            $query->where('status', $status);
-        }
-
-        if ($organizerId = $request->integer('organizer_user_id')) {
-            $query->where('organizer_user_id', $organizerId);
-        }
-
-        if ($categoryId = $request->integer('category_id')) {
-            $query->where('category_id', $categoryId);
-        }
-
-        if ($typeId = $request->integer('type_id')) {
-            $query->where('type_id', $typeId);
-        }
-
-        if ($formatId = $request->integer('format_id')) {
-            $query->where('format_id', $formatId);
-        }
-
-        if ($search = trim($request->string('search')->toString())) {
-            $query->where(function ($builder) use ($search): void {
-                $builder->where('title', 'like', "%{$search}%")
-                    ->orWhere('summary', 'like', "%{$search}%");
-            });
-        }
-
-        $allowedSortBy = ['created_at', 'starts_at', 'title'];
-        $sortBy = in_array($request->string('sort_by')->toString(), $allowedSortBy, true)
-            ? $request->string('sort_by')->toString()
-            : 'created_at';
-
-        $sortDir = $request->string('sort_dir')->lower()->toString() === 'asc' ? 'asc' : 'desc';
-
-        $perPage = (int) $request->integer('per_page', 15);
-        $perPage = max(1, min($perPage, 100));
-
-        $tournaments = $query->orderBy($sortBy, $sortDir)->paginate($perPage)->appends($request->query());
         $this->attachViewerPlayerContext($request, $tournaments->items());
 
         return TournamentResource::collection($tournaments);

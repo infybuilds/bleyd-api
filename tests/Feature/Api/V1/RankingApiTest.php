@@ -204,6 +204,83 @@ class RankingApiTest extends TestCase
         ]);
     }
 
+    public function test_admin_and_moderator_scores_are_filtered_from_ranking_results(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        Role::findOrCreate('admin', 'sanctum');
+        Role::findOrCreate('moderator', 'sanctum');
+
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+        $adminProfileId = $this->ensureAccountProfileId($admin);
+
+        $moderator = User::factory()->create();
+        $moderator->assignRole('moderator');
+        $moderatorProfileId = $this->ensureAccountProfileId($moderator);
+
+        $player = User::factory()->create();
+        $playerProfileId = $this->ensureAccountProfileId($player);
+
+        RankingScore::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $admin->id,
+            'player_profile_id' => $adminProfileId,
+            'points' => 999,
+            'wins' => 40,
+            'losses' => 1,
+            'draws' => 0,
+            'matches_played' => 41,
+            'rank_position' => 1,
+        ]);
+
+        RankingScore::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $moderator->id,
+            'player_profile_id' => $moderatorProfileId,
+            'points' => 888,
+            'wins' => 35,
+            'losses' => 2,
+            'draws' => 0,
+            'matches_played' => 37,
+            'rank_position' => 2,
+        ]);
+
+        RankingScore::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $player->id,
+            'player_profile_id' => $playerProfileId,
+            'points' => 120,
+            'wins' => 12,
+            'losses' => 3,
+            'draws' => 0,
+            'matches_played' => 15,
+            'rank_position' => 3,
+        ]);
+
+        $response = $this->getJson(
+            "/api/v1/rankings/boards/{$board->id}/scores?sort_by=points&sort_dir=desc&per_page=100"
+        );
+
+        $response->assertOk();
+        $items = collect($response->json('data'));
+
+        $this->assertTrue($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === $playerProfileId));
+        $this->assertFalse($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === $adminProfileId));
+        $this->assertFalse($items->contains(fn (array $entry): bool => (int) $entry['user_id'] === $moderatorProfileId));
+    }
+
     public function test_ranking_cursor_pagination_and_shape_are_stable(): void
     {
         RankingType::query()->create([

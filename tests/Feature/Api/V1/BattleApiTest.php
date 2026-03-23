@@ -3,7 +3,9 @@
 namespace Tests\Feature\Api\V1;
 
 use App\Models\Battle;
+use App\Models\ChildProfile;
 use App\Models\User;
+use App\Services\Auth\PlayerProfileSyncService;
 use App\Services\Battle\BattleInviteTokenService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
@@ -104,6 +106,54 @@ class BattleApiTest extends TestCase
         $response = $this->postJson('/api/v1/duels/challenges', [
             'blader_name' => 'self-user',
         ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['blader_name']);
+    }
+
+    public function test_user_cannot_challenge_child_profile_owned_by_the_same_account(): void
+    {
+        $user = User::factory()->create([
+            'blader_name' => 'owner-account',
+        ]);
+
+        $childProfile = ChildProfile::factory()->create([
+            'parent_user_id' => $user->id,
+            'blader_name' => 'owner-child',
+        ]);
+
+        app(PlayerProfileSyncService::class)->syncChildProfile($childProfile);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->postJson('/api/v1/duels/challenges', [
+            'blader_name' => 'owner-child',
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['blader_name']);
+    }
+
+    public function test_child_active_profile_cannot_challenge_its_own_account_profile(): void
+    {
+        $user = User::factory()->create([
+            'blader_name' => 'owner-account-two',
+        ]);
+
+        $accountProfile = app(PlayerProfileSyncService::class)->ensureAccountProfileFor($user);
+        $childProfile = ChildProfile::factory()->create([
+            'parent_user_id' => $user->id,
+            'blader_name' => 'owner-child-two',
+        ]);
+        $childPlayerProfile = app(PlayerProfileSyncService::class)->syncChildProfile($childProfile);
+
+        Sanctum::actingAs($user);
+
+        $response = $this
+            ->withHeader('X-Active-Player-Profile', (string) $childPlayerProfile->id)
+            ->postJson('/api/v1/duels/challenges', [
+                'blader_name' => (string) $accountProfile->blader_name,
+            ]);
 
         $response->assertUnprocessable()
             ->assertJsonValidationErrors(['blader_name']);

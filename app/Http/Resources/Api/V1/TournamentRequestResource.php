@@ -17,6 +17,22 @@ class TournamentRequestResource extends JsonResource
             'requester_user_id' => $this->requester_user_id,
             'status' => $this->status,
             'expires_on' => $this->expires_on,
+            'id_front_image' => $this->id_front_image,
+            'id_back_image' => $this->id_back_image,
+            'id_front_image_url' => $this->id_front_image
+                ? route('request-images.show', [
+                    'type' => 'organizer',
+                    'requestId' => $this->id,
+                    'field' => 'id_front_image',
+                ])
+                : null,
+            'id_back_image_url' => $this->id_back_image
+                ? route('request-images.show', [
+                    'type' => 'organizer',
+                    'requestId' => $this->id,
+                    'field' => 'id_back_image',
+                ])
+                : null,
             'requester_user' => $this->whenLoaded('requesterUser', function (): ?array {
                 if (! $this->requesterUser) {
                     return null;

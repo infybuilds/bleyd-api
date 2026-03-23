@@ -13,10 +13,13 @@ use App\Models\TournamentRequest;
 use App\Models\User;
 use App\Models\UserAddress;
 use Database\Seeders\RbacSeeder;
+use Illuminate\Auth\Notifications\ResetPassword as ResetPasswordNotification;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
@@ -250,6 +253,71 @@ class AuthApiTest extends TestCase
 
         Notification::assertSentTo($unverified, VerifyEmail::class);
         Notification::assertNotSentTo($verified, VerifyEmail::class);
+    }
+
+    public function test_forgot_password_returns_generic_message_for_existing_and_missing_emails(): void
+    {
+        Notification::fake();
+
+        $user = User::factory()->create([
+            'email' => 'forgot-password@example.com',
+            'email_verified_at' => now(),
+        ]);
+
+        $existingResponse = $this->postJson('/api/v1/auth/forgot-password', [
+            'email' => $user->email,
+        ]);
+        $missingResponse = $this->postJson('/api/v1/auth/forgot-password', [
+            'email' => 'not-found@example.com',
+        ]);
+
+        $expectedMessage = 'If an account exists for this email address, a password reset link has been sent.';
+
+        $existingResponse->assertOk()
+            ->assertJsonPath('message', $expectedMessage);
+        $missingResponse->assertOk()
+            ->assertJsonPath('message', $expectedMessage);
+
+        Notification::assertSentTo($user, ResetPasswordNotification::class);
+    }
+
+    public function test_reset_password_updates_credentials_with_valid_token(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'reset-password@example.com',
+            'password' => 'password123',
+        ]);
+
+        $token = Password::broker()->createToken($user);
+
+        $response = $this->postJson('/api/v1/auth/reset-password', [
+            'email' => $user->email,
+            'token' => $token,
+            'password' => 'new-password123',
+            'password_confirmation' => 'new-password123',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('message', 'Password reset successful. You can now sign in.');
+
+        $this->assertTrue(Hash::check('new-password123', (string) $user->fresh()?->password));
+    }
+
+    public function test_reset_password_rejects_invalid_token(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'invalid-reset@example.com',
+        ]);
+
+        $response = $this->postJson('/api/v1/auth/reset-password', [
+            'email' => $user->email,
+            'token' => 'invalid-token',
+            'password' => 'new-password123',
+            'password_confirmation' => 'new-password123',
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['email']);
     }
 
     public function test_verification_link_marks_email_as_verified(): void

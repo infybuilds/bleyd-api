@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\ForgotPasswordRequest;
 use App\Http\Requests\Api\V1\LoginRequest;
 use App\Http\Requests\Api\V1\RegisterRequest;
+use App\Http\Requests\Api\V1\ResetPasswordRequest;
 use App\Http\Requests\Api\V1\ResendVerificationRequest;
 use App\Http\Requests\Api\V1\UpdateProfileRequest;
 use App\Http\Resources\Api\V1\PlayerProfileResource;
@@ -16,13 +18,16 @@ use App\Models\UserAddress;
 use App\Services\Auth\ActivePlayerProfileResolver;
 use App\Services\Auth\PlayerProfileSyncService;
 use App\Services\Auth\UserCapabilitiesService;
+use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Auth\Events\Verified;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Spatie\Permission\Models\Role;
 
@@ -133,6 +138,49 @@ class AuthController extends Controller
 
         return response()->json([
             'message' => $genericMessage,
+        ]);
+    }
+
+    public function forgotPassword(ForgotPasswordRequest $request): JsonResponse
+    {
+        Password::sendResetLink([
+            'email' => (string) $request->validated('email'),
+        ]);
+
+        return response()->json([
+            'message' => 'If an account exists for this email address, a password reset link has been sent.',
+        ]);
+    }
+
+    public function resetPassword(ResetPasswordRequest $request): JsonResponse
+    {
+        $payload = $request->validated();
+
+        $status = Password::reset(
+            [
+                'email' => (string) $payload['email'],
+                'password' => (string) $payload['password'],
+                'password_confirmation' => (string) $request->input('password_confirmation'),
+                'token' => (string) $payload['token'],
+            ],
+            function (User $user, string $password): void {
+                $user->forceFill([
+                    'password' => $password,
+                    'remember_token' => Str::random(60),
+                ])->save();
+
+                event(new PasswordReset($user));
+            }
+        );
+
+        if ($status !== Password::PASSWORD_RESET) {
+            throw ValidationException::withMessages([
+                'email' => [__($status)],
+            ]);
+        }
+
+        return response()->json([
+            'message' => 'Password reset successful. You can now sign in.',
         ]);
     }
 

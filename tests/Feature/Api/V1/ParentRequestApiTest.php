@@ -6,6 +6,8 @@ use App\Models\ParentRequest;
 use App\Models\User;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -20,8 +22,10 @@ class ParentRequestApiTest extends TestCase
         $player = User::factory()->create();
         $player->assignRole('player');
         Sanctum::actingAs($player);
+        Storage::fake('local');
+        Storage::fake('public');
 
-        $response = $this->postJson('/api/v1/parent-requests');
+        $response = $this->postParentRequest();
 
         $response->assertCreated()
             ->assertJsonPath('data.requester_user_id', $player->id)
@@ -31,6 +35,18 @@ class ParentRequestApiTest extends TestCase
             'requester_user_id' => $player->id,
             'status' => 'for_verification',
         ]);
+
+        $request = ParentRequest::query()
+            ->where('requester_user_id', $player->id)
+            ->latest('id')
+            ->firstOrFail();
+
+        $this->assertNotNull($request->id_front_image);
+        $this->assertNotNull($request->id_back_image);
+        Storage::disk('local')->assertExists((string) $request->id_front_image);
+        Storage::disk('local')->assertExists((string) $request->id_back_image);
+        Storage::disk('public')->assertMissing((string) $request->id_front_image);
+        Storage::disk('public')->assertMissing((string) $request->id_back_image);
     }
 
     public function test_organizer_can_submit_parent_application(): void
@@ -41,7 +57,7 @@ class ParentRequestApiTest extends TestCase
         $organizer->assignRole(['player', 'organizer']);
         Sanctum::actingAs($organizer);
 
-        $this->postJson('/api/v1/parent-requests')
+        $this->postParentRequest()
             ->assertCreated()
             ->assertJsonPath('data.requester_user_id', $organizer->id)
             ->assertJsonPath('data.status', 'for_verification');
@@ -60,9 +76,54 @@ class ParentRequestApiTest extends TestCase
             'status' => 'for_verification',
         ]);
 
-        $this->postJson('/api/v1/parent-requests')
+        $this->postParentRequest()
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['status']);
+    }
+
+    public function test_user_cannot_submit_parent_application_without_both_images(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        Sanctum::actingAs($player);
+
+        $this->postParentRequest([
+            'id_front_image' => null,
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['id_front_image']);
+    }
+
+    public function test_user_cannot_submit_parent_application_with_non_image_file(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        Sanctum::actingAs($player);
+
+        $this->postParentRequest([
+            'id_back_image' => UploadedFile::fake()->create('id-back.pdf', 100, 'application/pdf'),
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['id_back_image']);
+    }
+
+    public function test_user_cannot_submit_parent_application_with_oversized_image(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        Sanctum::actingAs($player);
+
+        $this->postParentRequest([
+            'id_front_image' => UploadedFile::fake()->image('id-front.jpg')->size(3000),
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['id_front_image']);
     }
 
     public function test_admin_and_moderator_can_list_and_review_parent_applications(): void
@@ -171,10 +232,25 @@ class ParentRequestApiTest extends TestCase
 
             Sanctum::actingAs($user);
 
-            $this->postJson('/api/v1/parent-requests')
+            $this->postParentRequest()
                 ->assertForbidden();
 
             $this->app['auth']->forgetGuards();
         }
+    }
+
+    /**
+     * @param  array<string, UploadedFile|null>  $overrides
+     */
+    private function postParentRequest(array $overrides = [])
+    {
+        return $this->post(
+            '/api/v1/parent-requests',
+            array_merge([
+                'id_front_image' => UploadedFile::fake()->image('id-front.jpg'),
+                'id_back_image' => UploadedFile::fake()->image('id-back.jpg'),
+            ], $overrides),
+            ['Accept' => 'application/json'],
+        );
     }
 }

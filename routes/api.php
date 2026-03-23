@@ -14,6 +14,7 @@ use App\Http\Controllers\Api\V1\LocationController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\PublicBladerProfileController;
 use App\Http\Controllers\Api\V1\RankingController;
+use App\Http\Controllers\Api\V1\RequestImageController;
 use App\Http\Controllers\Api\V1\TournamentBracketGenerationController;
 use App\Http\Controllers\Api\V1\TournamentMatchController;
 use App\Http\Controllers\Api\V1\TournamentPlayerController;
@@ -32,6 +33,10 @@ Route::prefix('v1')->group(function (): void {
         ->middleware('throttle:auth-login');
     Route::post('/auth/resend-verification', [AuthController::class, 'resendVerification'])
         ->middleware('throttle:auth-resend-verification');
+    Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword'])
+        ->middleware('throttle:auth-resend-verification');
+    Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])
+        ->middleware('throttle:auth-login');
     Route::get('/auth/email/verify/{id}/{hash}', [AuthController::class, 'verifyEmail'])
         ->middleware(['signed', 'throttle:6,1'])
         ->name('verification.verify');
@@ -85,6 +90,13 @@ Route::prefix('v1')->group(function (): void {
         Route::delete('/organizer-requests/{tournamentRequest}', [TournamentRequestController::class, 'cancel']);
         Route::post('/parent-requests', [ParentRequestController::class, 'store']);
         Route::delete('/parent-requests/{parentRequest}', [ParentRequestController::class, 'cancel']);
+
+        Route::middleware(['role:admin|moderator,sanctum'])->group(function (): void {
+            Route::get('/request-images/{type}/{requestId}/{field}', [RequestImageController::class, 'show'])
+                ->whereIn('type', ['parent', 'organizer'])
+                ->whereIn('field', ['id_front_image', 'id_back_image'])
+                ->name('request-images.show');
+        });
 
         Route::middleware(['role:admin,sanctum'])->group(function (): void {
             Route::get('/admin/overview', [AdminDashboardController::class, 'overview']);

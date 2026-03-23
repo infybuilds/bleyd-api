@@ -6,6 +6,8 @@ use App\Models\OrganizerGrant;
 use App\Models\TournamentRequest;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
@@ -20,8 +22,10 @@ class OrganizerRequestApiTest extends TestCase
         Role::findOrCreate('player', 'sanctum');
         $player->assignRole('player');
         Sanctum::actingAs($player);
+        Storage::fake('local');
+        Storage::fake('public');
 
-        $response = $this->postJson('/api/v1/organizer-requests');
+        $response = $this->postOrganizerRequest();
 
         $response->assertCreated()
             ->assertJsonPath('data.requester_user_id', $player->id)
@@ -31,6 +35,18 @@ class OrganizerRequestApiTest extends TestCase
             'requester_user_id' => $player->id,
             'status' => 'for_verification',
         ]);
+
+        $request = TournamentRequest::query()
+            ->where('requester_user_id', $player->id)
+            ->latest('id')
+            ->firstOrFail();
+
+        $this->assertNotNull($request->id_front_image);
+        $this->assertNotNull($request->id_back_image);
+        Storage::disk('local')->assertExists((string) $request->id_front_image);
+        Storage::disk('local')->assertExists((string) $request->id_back_image);
+        Storage::disk('public')->assertMissing((string) $request->id_front_image);
+        Storage::disk('public')->assertMissing((string) $request->id_back_image);
     }
 
     public function test_player_cannot_submit_duplicate_pending_organizer_application(): void
@@ -43,10 +59,55 @@ class OrganizerRequestApiTest extends TestCase
             'status' => 'for_verification',
         ]);
 
-        $response = $this->postJson('/api/v1/organizer-requests');
+        $response = $this->postOrganizerRequest();
 
         $response->assertUnprocessable()
             ->assertJsonValidationErrors(['status']);
+    }
+
+    public function test_player_cannot_submit_organizer_application_without_both_images(): void
+    {
+        $player = User::factory()->create();
+        Role::findOrCreate('player', 'sanctum');
+        $player->assignRole('player');
+        Sanctum::actingAs($player);
+
+        $response = $this->postOrganizerRequest([
+            'id_back_image' => null,
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['id_back_image']);
+    }
+
+    public function test_player_cannot_submit_organizer_application_with_non_image_file(): void
+    {
+        $player = User::factory()->create();
+        Role::findOrCreate('player', 'sanctum');
+        $player->assignRole('player');
+        Sanctum::actingAs($player);
+
+        $response = $this->postOrganizerRequest([
+            'id_front_image' => UploadedFile::fake()->create('id-front.pdf', 100, 'application/pdf'),
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['id_front_image']);
+    }
+
+    public function test_player_cannot_submit_organizer_application_with_oversized_image(): void
+    {
+        $player = User::factory()->create();
+        Role::findOrCreate('player', 'sanctum');
+        $player->assignRole('player');
+        Sanctum::actingAs($player);
+
+        $response = $this->postOrganizerRequest([
+            'id_back_image' => UploadedFile::fake()->image('id-back.jpg')->size(3000),
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['id_back_image']);
     }
 
     public function test_admin_can_list_and_review_organizer_applications(): void
@@ -211,16 +272,31 @@ class OrganizerRequestApiTest extends TestCase
         $admin = User::factory()->create();
         $admin->assignRole('admin');
         Sanctum::actingAs($admin);
-        $this->postJson('/api/v1/organizer-requests')->assertForbidden();
+        $this->postOrganizerRequest()->assertForbidden();
 
         $moderator = User::factory()->create();
         $moderator->assignRole('moderator');
         Sanctum::actingAs($moderator);
-        $this->postJson('/api/v1/organizer-requests')->assertForbidden();
+        $this->postOrganizerRequest()->assertForbidden();
 
         $organizer = User::factory()->create();
         $organizer->assignRole('organizer');
         Sanctum::actingAs($organizer);
-        $this->postJson('/api/v1/organizer-requests')->assertForbidden();
+        $this->postOrganizerRequest()->assertForbidden();
+    }
+
+    /**
+     * @param  array<string, UploadedFile|null>  $overrides
+     */
+    private function postOrganizerRequest(array $overrides = [])
+    {
+        return $this->post(
+            '/api/v1/organizer-requests',
+            array_merge([
+                'id_front_image' => UploadedFile::fake()->image('id-front.jpg'),
+                'id_back_image' => UploadedFile::fake()->image('id-back.jpg'),
+            ], $overrides),
+            ['Accept' => 'application/json'],
+        );
     }
 }

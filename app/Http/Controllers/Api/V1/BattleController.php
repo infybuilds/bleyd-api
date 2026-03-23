@@ -87,6 +87,15 @@ class BattleController extends Controller
             ]);
         }
 
+        $targetOwnerId = (int) $target->owner_user_id;
+        $challengerOwnerId = (int) $challenger->owner_user_id;
+
+        if ($targetOwnerId > 0 && $targetOwnerId === $challengerOwnerId) {
+            throw ValidationException::withMessages([
+                'blader_name' => ['You cannot challenge a profile owned by your account.'],
+            ]);
+        }
+
         $this->expireStalePendingBattlesForUsers([(int) $challenger->id, (int) $target->id]);
         $this->expireStaleReadyBattlesForUsers([(int) $challenger->id, (int) $target->id]);
         $this->expireStaleUnresolvedFinalizingBattlesForUsers([(int) $challenger->id, (int) $target->id]);

@@ -41,9 +41,14 @@ class ListRankingBoardScoresService
                     ->orderBy('ranking_scores.id');
         };
 
+        $excludeStaffOwners = static function ($query): void {
+            $query->whereIn('name', ['admin', 'moderator']);
+        };
+
         $topScoreIds = RankingScore::query()
             ->join('player_profiles', 'player_profiles.id', '=', 'ranking_scores.player_profile_id')
             ->where('ranking_scores.leaderboard_id', $board->id)
+            ->whereDoesntHave('playerProfile.owner.roles', $excludeStaffOwners)
             ->tap($applyTiebreakers)
             ->limit(self::MAX_BOARD_SCORES)
             ->pluck('ranking_scores.id');
@@ -52,6 +57,7 @@ class ListRankingBoardScoresService
             ->join('player_profiles', 'player_profiles.id', '=', 'ranking_scores.player_profile_id')
             ->select('ranking_scores.*', 'player_profiles.id as profile_reg_id')
             ->where('ranking_scores.leaderboard_id', $board->id)
+            ->whereDoesntHave('playerProfile.owner.roles', $excludeStaffOwners)
             ->when(
                 $topScoreIds->isNotEmpty(),
                 fn ($query) => $query->whereIn('ranking_scores.id', $topScoreIds->all()),

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\IndexParentRequestsRequest;
 use App\Http\Requests\Api\V1\ReviewParentRequestRequest;
+use App\Http\Requests\Api\V1\StoreIdUploadRequest;
 use App\Http\Resources\Api\V1\ParentRequestResource;
 use App\Models\ParentRequest;
 use App\Models\User;
@@ -45,7 +46,7 @@ class ParentRequestController extends Controller
         return ParentRequestResource::collection($requests);
     }
 
-    public function store(Request $request, UserCapabilitiesService $capabilitiesService): JsonResponse
+    public function store(StoreIdUploadRequest $request, UserCapabilitiesService $capabilitiesService): JsonResponse
     {
         $actor = $request->user();
         abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
@@ -64,6 +65,14 @@ class ParentRequestController extends Controller
             'requester_user_id' => $actor->id,
             'status' => 'for_verification',
         ]);
+
+        $parentRequest->id_front_image = $request
+            ->file('id_front_image')
+            ?->store("id-uploads/parent-requests/{$parentRequest->id}", 'local');
+        $parentRequest->id_back_image = $request
+            ->file('id_back_image')
+            ?->store("id-uploads/parent-requests/{$parentRequest->id}", 'local');
+        $parentRequest->save();
 
         $parentRequest->load('requesterUser');
 

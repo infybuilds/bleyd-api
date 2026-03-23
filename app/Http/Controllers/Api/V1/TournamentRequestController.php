@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\IndexTournamentRequestsRequest;
 use App\Http\Requests\Api\V1\ReviewTournamentRequestRequest;
+use App\Http\Requests\Api\V1\StoreIdUploadRequest;
 use App\Http\Resources\Api\V1\TournamentRequestResource;
 use App\Models\OrganizerGrant;
 use App\Models\TournamentRequest;
@@ -46,7 +47,7 @@ class TournamentRequestController extends Controller
         return TournamentRequestResource::collection($requests);
     }
 
-    public function store(Request $request, UserCapabilitiesService $capabilitiesService): JsonResponse
+    public function store(StoreIdUploadRequest $request, UserCapabilitiesService $capabilitiesService): JsonResponse
     {
         $actor = $request->user();
         abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
@@ -68,6 +69,14 @@ class TournamentRequestController extends Controller
             'status' => 'for_verification',
             'expires_on' => null,
         ]);
+
+        $organizerRequest->id_front_image = $request
+            ->file('id_front_image')
+            ?->store("id-uploads/organizer-requests/{$organizerRequest->id}", 'local');
+        $organizerRequest->id_back_image = $request
+            ->file('id_back_image')
+            ?->store("id-uploads/organizer-requests/{$organizerRequest->id}", 'local');
+        $organizerRequest->save();
 
         $organizerRequest->load('requesterUser');
 

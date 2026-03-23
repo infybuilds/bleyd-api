@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Models\Tournament;
+use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -37,6 +38,14 @@ class AppServiceProvider extends ServiceProvider
                 ->action('Verify Email', $url)
                 ->line('If you did not create this account, you can safely ignore this email.')
                 ->salutation('Regards, Bleyd PH');
+        });
+
+        ResetPassword::createUrlUsing(function (object $notifiable, string $token): string {
+            $frontendBaseUrl = rtrim((string) config('app.frontend_url', 'http://localhost:5173'), '/');
+            $resetToken = rawurlencode($token);
+            $email = rawurlencode((string) $notifiable->getEmailForPasswordReset());
+
+            return "{$frontendBaseUrl}/reset-password?token={$resetToken}&email={$email}";
         });
 
         Route::bind('tournament', function (string $value): Tournament {

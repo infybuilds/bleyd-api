@@ -5,9 +5,11 @@ namespace Tests\Feature\Api\V1;
 use App\Models\OrganizerGrant;
 use App\Models\Tournament;
 use App\Models\TournamentCategory;
+use App\Models\TournamentDoubleStageSetting;
 use App\Models\TournamentFormat;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentRegistration;
+use App\Models\TournamentSwissSetting;
 use App\Models\TournamentType;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
@@ -337,6 +339,73 @@ class TournamentApiTest extends TestCase
             'organizer_user_id' => $user->id,
             'status' => 'registration_open',
         ]);
+    }
+
+    public function test_double_stage_create_requires_elimination_finals_format(): void
+    {
+        $organizer = $this->createActiveOrganizer();
+        Sanctum::actingAs($organizer);
+
+        TournamentType::query()->create(['name' => 'double_stage']);
+        TournamentFormat::query()->create(['name' => 'swiss']);
+
+        $response = $this->postJson('/api/v1/tournaments', [
+            'title' => 'Invalid Double Stage Finals Cup',
+            'type_name' => 'double_stage',
+            'format_name' => 'swiss',
+            'double_stage_group_size' => 4,
+            'double_stage_advance_per_group' => 2,
+            'double_stage_group_format_name' => 'swiss',
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['format_name']);
+    }
+
+    public function test_double_stage_create_persists_group_and_swiss_settings(): void
+    {
+        $organizer = $this->createActiveOrganizer();
+        Sanctum::actingAs($organizer);
+
+        TournamentType::query()->create(['name' => 'double_stage']);
+        TournamentFormat::query()->create(['name' => 'single_elimination']);
+        $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+
+        $response = $this->postJson('/api/v1/tournaments', [
+            'title' => 'Double Stage Swiss Group Cup',
+            'type_name' => 'double_stage',
+            'format_name' => 'single_elimination',
+            'double_stage_group_size' => 6,
+            'double_stage_advance_per_group' => 2,
+            'double_stage_group_format_name' => 'swiss',
+            'swiss_points_match_win' => 3,
+            'swiss_points_match_tie' => 1,
+            'swiss_points_game_win' => 0,
+            'swiss_points_game_tie' => 0,
+            'swiss_points_bye' => 3,
+        ]);
+
+        $response->assertCreated();
+        $tournamentId = (int) $response->json('data.id');
+
+        $this->assertDatabaseHas('tournament_double_stage_settings', [
+            'tournament_id' => $tournamentId,
+            'group_size' => 6,
+            'advance_per_group' => 2,
+            'group_stage_format_id' => $swiss->id,
+        ]);
+
+        $this->assertDatabaseHas('tournament_swiss_settings', [
+            'tournament_id' => $tournamentId,
+            'points_match_win' => '3.00',
+            'points_match_tie' => '1.00',
+            'points_game_win' => '0.00',
+            'points_game_tie' => '0.00',
+            'points_bye' => '3.00',
+        ]);
+
+        $this->assertNotNull(TournamentDoubleStageSetting::query()->where('tournament_id', $tournamentId)->first());
+        $this->assertNotNull(TournamentSwissSetting::query()->where('tournament_id', $tournamentId)->first());
     }
 
     public function test_organizer_cannot_create_tournament_with_past_start_date(): void

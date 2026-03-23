@@ -6,20 +6,19 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\StoreTournamentRequest;
 use App\Http\Requests\Api\V1\UpdateTournamentRequest;
 use App\Http\Resources\Api\V1\TournamentResource;
-use App\Models\OrganizerGrant;
 use App\Models\Tournament;
 use App\Models\TournamentFormat;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentType;
 use App\Models\User;
 use App\Services\Auth\ActivePlayerProfileResolver;
+use App\Services\Tournament\CreateTournamentService;
 use App\Services\Tournament\ListTournamentsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 class TournamentController extends Controller
@@ -27,6 +26,7 @@ class TournamentController extends Controller
     public function __construct(
         private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
         private readonly ListTournamentsService $listTournamentsService,
+        private readonly CreateTournamentService $createTournamentService,
     ) {}
 
     public function index(Request $request): AnonymousResourceCollection
@@ -47,22 +47,7 @@ class TournamentController extends Controller
         $payload = $request->validated();
         $bannerUpload = $request->file('banner');
         unset($payload['banner']);
-        $payload = $this->resolveTypeAndFormatIds($payload);
-        $payload['organizer_user_id'] = (int) $user->id;
-
-        /** @var Tournament $tournament */
-        $tournament = DB::transaction(function () use ($payload, $bannerUpload, $user): Tournament {
-            $created = Tournament::query()->create($payload);
-
-            if ($bannerUpload instanceof UploadedFile) {
-                $created->banner_path = $this->storeTournamentBanner($bannerUpload, (int) $created->id);
-                $created->save();
-            }
-
-            $this->renewOrganizerGrant($user);
-
-            return $created;
-        });
+        $tournament = $this->createTournamentService->handle($payload, $bannerUpload, $user);
         $tournament->load(['organizerUser', 'category', 'type', 'format']);
         $tournament->loadCount('players');
 
@@ -162,24 +147,6 @@ class TournamentController extends Controller
         }
     }
 
-    private function renewOrganizerGrant(User $user): void
-    {
-        /** @var OrganizerGrant|null $grant */
-        $grant = OrganizerGrant::query()
-            ->where('user_id', (int) $user->id)
-            ->lockForUpdate()
-            ->first();
-
-        if (! $grant) {
-            abort(Response::HTTP_FORBIDDEN, 'Organizer status is inactive or expired. Please re-apply as organizer.');
-        }
-
-        $grant->status = 'active';
-        $grant->valid_until = now()->addDays(365)->toDateString();
-        $grant->last_renewed_at = now();
-        $grant->save();
-    }
-
     /**
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
@@ -188,8 +155,9 @@ class TournamentController extends Controller
     {
         $typeName = $this->normalizeDictionaryName($payload['type_name'] ?? null);
         $formatName = $this->normalizeDictionaryName($payload['format_name'] ?? null);
+        $groupFormatName = $this->normalizeDictionaryName($payload['double_stage_group_format_name'] ?? null);
 
-        unset($payload['type_name'], $payload['format_name']);
+        unset($payload['type_name'], $payload['format_name'], $payload['double_stage_group_format_name']);
 
         if (! isset($payload['type_id']) && $typeName !== null) {
             $type = TournamentType::query()->firstOrCreate(['name' => $typeName]);
@@ -199,6 +167,11 @@ class TournamentController extends Controller
         if (! isset($payload['format_id']) && $formatName !== null) {
             $format = TournamentFormat::query()->firstOrCreate(['name' => $formatName]);
             $payload['format_id'] = (int) $format->id;
+        }
+
+        if (! isset($payload['double_stage_group_format_id']) && $groupFormatName !== null) {
+            $groupStageFormat = TournamentFormat::query()->firstOrCreate(['name' => $groupFormatName]);
+            $payload['double_stage_group_format_id'] = (int) $groupStageFormat->id;
         }
 
         return $payload;

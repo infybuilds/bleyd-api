@@ -49,6 +49,33 @@ class OrganizerRequestApiTest extends TestCase
         Storage::disk('public')->assertMissing((string) $request->id_back_image);
     }
 
+    public function test_player_can_submit_organizer_application_without_back_image(): void
+    {
+        $player = User::factory()->create();
+        Role::findOrCreate('player', 'sanctum');
+        $player->assignRole('player');
+        Sanctum::actingAs($player);
+        Storage::fake('local');
+
+        $response = $this->postOrganizerRequest([
+            'id_back_image' => null,
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.requester_user_id', $player->id)
+            ->assertJsonPath('data.status', 'for_verification')
+            ->assertJsonPath('data.id_back_image', null);
+
+        $request = TournamentRequest::query()
+            ->where('requester_user_id', $player->id)
+            ->latest('id')
+            ->firstOrFail();
+
+        $this->assertNotNull($request->id_front_image);
+        $this->assertNull($request->id_back_image);
+        Storage::disk('local')->assertExists((string) $request->id_front_image);
+    }
+
     public function test_player_cannot_submit_duplicate_pending_organizer_application(): void
     {
         $player = User::factory()->create();
@@ -65,7 +92,7 @@ class OrganizerRequestApiTest extends TestCase
             ->assertJsonValidationErrors(['status']);
     }
 
-    public function test_player_cannot_submit_organizer_application_without_both_images(): void
+    public function test_player_cannot_submit_organizer_application_without_front_image(): void
     {
         $player = User::factory()->create();
         Role::findOrCreate('player', 'sanctum');
@@ -73,11 +100,11 @@ class OrganizerRequestApiTest extends TestCase
         Sanctum::actingAs($player);
 
         $response = $this->postOrganizerRequest([
-            'id_back_image' => null,
+            'id_front_image' => null,
         ]);
 
         $response->assertUnprocessable()
-            ->assertJsonValidationErrors(['id_back_image']);
+            ->assertJsonValidationErrors(['id_front_image']);
     }
 
     public function test_player_cannot_submit_organizer_application_with_non_image_file(): void

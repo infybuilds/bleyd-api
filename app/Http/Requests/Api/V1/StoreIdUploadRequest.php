@@ -18,7 +18,7 @@ class StoreIdUploadRequest extends FormRequest
     {
         return [
             'id_front_image' => ['required', 'file', 'image', 'max:2048'],
-            'id_back_image' => ['required', 'file', 'image', 'max:2048'],
+            'id_back_image' => ['nullable', 'file', 'image', 'max:2048'],
         ];
     }
 }

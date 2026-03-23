@@ -49,6 +49,34 @@ class ParentRequestApiTest extends TestCase
         Storage::disk('public')->assertMissing((string) $request->id_back_image);
     }
 
+    public function test_player_can_submit_parent_application_without_back_image(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        Sanctum::actingAs($player);
+        Storage::fake('local');
+
+        $response = $this->postParentRequest([
+            'id_back_image' => null,
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.requester_user_id', $player->id)
+            ->assertJsonPath('data.status', 'for_verification')
+            ->assertJsonPath('data.id_back_image', null);
+
+        $request = ParentRequest::query()
+            ->where('requester_user_id', $player->id)
+            ->latest('id')
+            ->firstOrFail();
+
+        $this->assertNotNull($request->id_front_image);
+        $this->assertNull($request->id_back_image);
+        Storage::disk('local')->assertExists((string) $request->id_front_image);
+    }
+
     public function test_organizer_can_submit_parent_application(): void
     {
         $this->seed(RbacSeeder::class);
@@ -81,7 +109,7 @@ class ParentRequestApiTest extends TestCase
             ->assertJsonValidationErrors(['status']);
     }
 
-    public function test_user_cannot_submit_parent_application_without_both_images(): void
+    public function test_user_cannot_submit_parent_application_without_front_image(): void
     {
         $this->seed(RbacSeeder::class);
 

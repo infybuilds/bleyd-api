@@ -3,6 +3,7 @@
 namespace App\Services\Parent;
 
 use App\Models\ChildProfile;
+use App\Models\ChildAccountUpgrade;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Database\Eloquent\Collection;
@@ -56,6 +57,7 @@ class ChildProfileService
         return ChildProfile::query()
             ->with(['region', 'province', 'city'])
             ->where('parent_user_id', $parent->id)
+            ->whereNull('graduated_at')
             ->orderBy('created_at')
             ->get();
     }
@@ -119,6 +121,12 @@ class ChildProfileService
         $this->ensureFeatureAvailable();
 
         $scoped = $this->scopedChildProfile($parent, $childProfile);
+        if ($scoped->activePendingAccountUpgrade()->exists()) {
+            throw ValidationException::withMessages([
+                'child' => ['A pending account upgrade must be completed or expire before this child profile can be removed.'],
+            ]);
+        }
+
         $this->playerProfileSyncService->deleteChildProfile($scoped);
         $scoped->delete();
     }
@@ -139,6 +147,7 @@ class ChildProfileService
     {
         $currentCount = ChildProfile::query()
             ->where('parent_user_id', $parent->id)
+            ->whereNull('graduated_at')
             ->count();
 
         if ($currentCount < ChildProfile::MAX_PROFILES_PER_PARENT) {
@@ -174,7 +183,7 @@ class ChildProfileService
 
     private function scopedChildProfile(User $parent, ChildProfile $childProfile): ChildProfile
     {
-        if ((int) $childProfile->parent_user_id !== (int) $parent->id) {
+        if ((int) $childProfile->parent_user_id !== (int) $parent->id || $childProfile->graduated_at !== null) {
             abort(404);
         }
 

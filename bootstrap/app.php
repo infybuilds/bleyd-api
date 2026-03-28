@@ -25,6 +25,7 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         // API-only backend: avoid default route('login') guest redirect target.
         $middleware->redirectGuestsTo('/');
+        $middleware->statefulApi();
 
         $middleware->alias([
             'role' => RoleMiddleware::class,

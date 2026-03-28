@@ -7,6 +7,7 @@ use App\Models\PlayerProfile;
 use App\Models\User;
 use App\Models\UserAddress;
 use Illuminate\Database\Eloquent\Collection;
+use InvalidArgumentException;
 
 class PlayerProfileSyncService
 {
@@ -41,7 +42,9 @@ class PlayerProfileSyncService
      */
     public function syncManagedChildrenFor(User $user): Collection
     {
-        $children = $user->childProfiles()->get();
+        $children = $user->childProfiles()
+            ->whereNull('graduated_at')
+            ->get();
 
         return $children->map(function (ChildProfile $childProfile): PlayerProfile {
             return $this->syncChildProfile($childProfile);
@@ -50,6 +53,21 @@ class PlayerProfileSyncService
 
     public function syncChildProfile(ChildProfile $childProfile): PlayerProfile
     {
+        if ($childProfile->graduated_at !== null || $childProfile->graduated_to_user_id !== null) {
+            $existingAccountProfile = $childProfile->graduated_to_user_id
+                ? PlayerProfile::query()
+                    ->with(['region', 'province', 'city'])
+                    ->where('user_id', $childProfile->graduated_to_user_id)
+                    ->first()
+                : null;
+
+            if ($existingAccountProfile instanceof PlayerProfile) {
+                return $existingAccountProfile;
+            }
+
+            throw new InvalidArgumentException('Cannot sync a graduated child profile.');
+        }
+
         return PlayerProfile::query()->updateOrCreate(
             ['child_profile_id' => $childProfile->id],
             [

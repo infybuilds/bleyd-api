@@ -53,6 +53,7 @@ class UserCapabilitiesService
         try {
             return ChildProfile::query()
                 ->where('parent_user_id', $user->id)
+                ->whereNull('graduated_at')
                 ->count();
         } catch (QueryException $exception) {
             if ($this->isMissingChildProfilesTableException($exception)) {

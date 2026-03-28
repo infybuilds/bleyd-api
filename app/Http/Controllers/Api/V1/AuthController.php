@@ -23,6 +23,7 @@ use Illuminate\Auth\Events\Verified;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
@@ -116,13 +117,15 @@ class AuthController extends Controller
             ], 403);
         }
 
-        $token = $user->createToken($payload['device_name'])->plainTextToken;
+        Auth::guard('web')->login($user);
+
+        if ($request->hasSession()) {
+            $request->session()->regenerate();
+        }
         $user->loadMissing(['address.region', 'address.province', 'address.city']);
         $activeProfile = $this->activePlayerProfileResolver->resolveForUser($user);
 
         return response()->json([
-            'token_type' => 'Bearer',
-            'access_token' => $token,
             ...$this->serializeProfileResponse($user, $activeProfile),
         ]);
     }
@@ -215,11 +218,14 @@ class AuthController extends Controller
 
     public function logout(Request $request): JsonResponse
     {
-        $user = $request->user();
-
-        if ($user && $user->currentAccessToken()) {
-            $user->currentAccessToken()->delete();
+        if ($request->hasSession()) {
+            Auth::guard('web')->logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
         }
+
+        $request->setUserResolver(static fn () => null);
+        Auth::forgetGuards();
 
         return response()->json([
             'message' => 'Logged out successfully.',

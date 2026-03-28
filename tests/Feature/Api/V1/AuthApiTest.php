@@ -31,6 +31,11 @@ class AuthApiTest extends TestCase
 {
     use RefreshDatabase;
 
+    private function frontendOrigin(): string
+    {
+        return (string) config('app.frontend_url', 'http://localhost:5173');
+    }
+
     public function test_can_register_and_receives_verification_notification(): void
     {
         Notification::fake();
@@ -128,15 +133,12 @@ class AuthApiTest extends TestCase
         ]);
 
         $response->assertOk()
-            ->assertJsonPath('token_type', 'Bearer')
             ->assertJsonPath('user.id', $user->id)
             ->assertJsonPath('user.capabilities.can_request_organizer', true)
             ->assertJsonPath('user.capabilities.can_access_admin_panel', false)
             ->assertJsonPath('user.capabilities.can_access_member_surface', true)
             ->assertJsonPath('user.capabilities.can_create_tournament', false)
             ->assertJsonStructure([
-                'access_token',
-                'token_type',
                 'user' => [
                     'id',
                     'blader_name',
@@ -154,8 +156,6 @@ class AuthApiTest extends TestCase
                     ],
                 ],
             ]);
-
-        $this->assertDatabaseCount('personal_access_tokens', 1);
     }
 
     public function test_verified_user_can_login_with_legacy_email_payload_key(): void
@@ -175,10 +175,7 @@ class AuthApiTest extends TestCase
         ]);
 
         $response->assertOk()
-            ->assertJsonPath('token_type', 'Bearer')
             ->assertJsonPath('user.id', $user->id);
-
-        $this->assertDatabaseCount('personal_access_tokens', 1);
     }
 
     public function test_login_defaults_to_account_profile_even_when_active_profile_header_is_sent(): void
@@ -205,7 +202,6 @@ class AuthApiTest extends TestCase
             ]);
 
         $response->assertOk()
-            ->assertJsonPath('token_type', 'Bearer')
             ->assertJsonPath('account.id', $user->id)
             ->assertJsonPath('active_profile.kind', 'account')
             ->assertJsonPath('active_profile.user_id', $user->id)
@@ -217,8 +213,92 @@ class AuthApiTest extends TestCase
         );
 
         $this->assertContains('child', $profileKinds);
-        $this->assertDatabaseCount('personal_access_tokens', 1);
         $this->assertSame('child-login-player', $childProfile->blader_name);
+    }
+
+    public function test_frontend_login_establishes_cookie_session_for_follow_up_profile_requests(): void
+    {
+        $password = 'password123';
+        $user = User::factory()->create([
+            'email' => 'session-user@example.com',
+            'blader_name' => 'session-player',
+            'password' => bcrypt($password),
+            'email_verified_at' => now(),
+        ]);
+
+        $loginResponse = $this
+            ->withHeader('Origin', $this->frontendOrigin())
+            ->postJson('/api/v1/auth/login', [
+                'login' => $user->email,
+                'password' => $password,
+            ]);
+
+        $loginResponse->assertOk()
+            ->assertJsonMissingPath('access_token')
+            ->assertJsonMissingPath('token_type')
+            ->assertJsonPath('user.id', $user->id);
+
+        $this
+            ->withHeader('Origin', $this->frontendOrigin())
+            ->getJson('/api/v1/auth/profile')
+            ->assertOk()
+            ->assertJsonPath('user.id', $user->id);
+    }
+
+    public function test_frontend_logout_invalidates_cookie_session(): void
+    {
+        config()->set('session.driver', 'file');
+        $this->app['session']->setDefaultDriver('file');
+        $this->app['session']->forgetDrivers();
+
+        $password = 'password123';
+        $user = User::factory()->create([
+            'email' => 'session-logout@example.com',
+            'blader_name' => 'session-logout-player',
+            'password' => bcrypt($password),
+            'email_verified_at' => now(),
+        ]);
+
+        $sessionCookieName = (string) config('session.cookie');
+
+        $loginResponse = $this
+            ->withHeader('Origin', $this->frontendOrigin())
+            ->postJson('/api/v1/auth/login', [
+                'login' => $user->email,
+                'password' => $password,
+            ]);
+
+        $loginResponse->assertOk();
+
+        $authenticatedSessionId = $this->app['session.store']->getId();
+        $this->assertNotSame('', $authenticatedSessionId, 'Expected login request to establish a session id.');
+
+        $this
+            ->withHeader('Origin', $this->frontendOrigin())
+            ->withCookie($sessionCookieName, $authenticatedSessionId)
+            ->getJson('/api/v1/auth/profile')
+            ->assertOk()
+            ->assertJsonPath('user.id', $user->id);
+
+        $logoutResponse = $this
+            ->withHeader('Origin', $this->frontendOrigin())
+            ->withCookie($sessionCookieName, $authenticatedSessionId)
+            ->postJson('/api/v1/auth/logout');
+
+        $logoutResponse
+            ->assertOk()
+            ->assertJsonPath('message', 'Logged out successfully.');
+
+        $this->refreshApplication();
+        config()->set('session.driver', 'file');
+        $this->app['session']->setDefaultDriver('file');
+        $this->app['session']->forgetDrivers();
+
+        $this
+            ->withHeader('Origin', $this->frontendOrigin())
+            ->withCookie($sessionCookieName, $authenticatedSessionId)
+            ->getJson('/api/v1/auth/profile')
+            ->assertUnauthorized();
     }
 
     public function test_resend_verification_uses_generic_message_and_only_notifies_unverified_users(): void

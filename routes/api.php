@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
+use App\Http\Controllers\Api\V1\ChildAccountUpgradeController;
 use App\Http\Controllers\Api\V1\ChildProfileController;
 use App\Http\Controllers\Api\V1\ParentRequestController;
 use App\Http\Controllers\Api\V1\AdminRankingScoreController;
@@ -36,6 +37,9 @@ Route::prefix('v1')->group(function (): void {
     Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword'])
         ->middleware('throttle:auth-resend-verification');
     Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])
+        ->middleware('throttle:auth-login');
+    Route::get('/auth/child-account-upgrades/{token}', [ChildAccountUpgradeController::class, 'show']);
+    Route::post('/auth/child-account-upgrades/{token}/complete', [ChildAccountUpgradeController::class, 'complete'])
         ->middleware('throttle:auth-login');
     Route::get('/auth/email/verify/{id}/{hash}', [AuthController::class, 'verifyEmail'])
         ->middleware(['signed', 'throttle:6,1'])
@@ -120,6 +124,7 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/parent/children/{childProfile}', [ChildProfileController::class, 'show']);
             Route::patch('/parent/children/{childProfile}', [ChildProfileController::class, 'update']);
             Route::delete('/parent/children/{childProfile}', [ChildProfileController::class, 'destroy']);
+            Route::post('/parent/children/{childProfile}/upgrade-account', [ChildAccountUpgradeController::class, 'store']);
         });
 
         Route::get('/duels/invite', [BattleController::class, 'invite']);

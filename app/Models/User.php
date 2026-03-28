@@ -150,6 +150,11 @@ class User extends Authenticatable implements MustVerifyEmailContract
         return $this->hasMany(ChildProfile::class, 'parent_user_id');
     }
 
+    public function childAccountUpgrades(): HasMany
+    {
+        return $this->hasMany(ChildAccountUpgrade::class, 'parent_user_id');
+    }
+
     public function playerProfiles(): HasMany
     {
         return $this->hasMany(PlayerProfile::class, 'owner_user_id');

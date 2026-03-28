@@ -52,7 +52,7 @@ class ActivePlayerProfileResolver
         $this->playerProfileSyncService->syncManagedChildrenFor($user);
 
         $selected = PlayerProfile::query()
-            ->with(['region', 'province', 'city'])
+            ->with(['region', 'province', 'city', 'childProfile.activePendingAccountUpgrade'])
             ->where('owner_user_id', $user->id)
             ->whereKey((int) $requestedProfileId)
             ->first();
@@ -72,7 +72,7 @@ class ActivePlayerProfileResolver
             $this->playerProfileSyncService->syncManagedChildrenFor($user);
 
             return PlayerProfile::query()
-                ->with(['region', 'province', 'city'])
+                ->with(['region', 'province', 'city', 'childProfile.activePendingAccountUpgrade'])
                 ->where('owner_user_id', $user->id)
                 ->orderByRaw("case when kind = 'account' then 0 else 1 end")
                 ->orderBy('created_at')

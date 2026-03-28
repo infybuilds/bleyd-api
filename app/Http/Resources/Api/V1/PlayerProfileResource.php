@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Models\ChildProfile;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Facades\Storage;
@@ -13,6 +14,14 @@ class PlayerProfileResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        $childProfile = $this->resolveChildProfile();
+        $pendingUpgrade = $childProfile?->relationLoaded('activePendingAccountUpgrade')
+            ? $childProfile->activePendingAccountUpgrade
+            : $childProfile?->activePendingAccountUpgrade()->first();
+        $hasPendingAccountUpgrade = $pendingUpgrade !== null;
+        $canUpgradeToAccount = $childProfile?->isEligibleForAccountUpgrade() === true
+            && ! $hasPendingAccountUpgrade;
+
         return [
             'id' => $this->resource->id,
             'kind' => $this->resource->kind,
@@ -36,6 +45,25 @@ class PlayerProfileResource extends JsonResource
                 'province' => $this->resource->province?->name,
                 'city' => $this->resource->city?->name,
             ],
+            'can_upgrade_to_account' => $canUpgradeToAccount,
+            'has_pending_account_upgrade' => $hasPendingAccountUpgrade,
+            'account_upgrade_status' => $hasPendingAccountUpgrade ? 'pending' : null,
+            'account_upgrade_expires_at' => $pendingUpgrade?->expires_at?->toIso8601String(),
         ];
+    }
+
+    private function resolveChildProfile(): ?ChildProfile
+    {
+        if ($this->resource->kind !== 'child') {
+            return null;
+        }
+
+        if ($this->resource->relationLoaded('childProfile')) {
+            return $this->resource->childProfile;
+        }
+
+        return $this->resource->childProfile()
+            ->with('activePendingAccountUpgrade')
+            ->first();
     }
 }

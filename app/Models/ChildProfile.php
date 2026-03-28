@@ -5,6 +5,8 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class ChildProfile extends Model
 {
@@ -27,6 +29,8 @@ class ChildProfile extends Model
         'province_id',
         'city_id',
         'profile_image_path',
+        'graduated_to_user_id',
+        'graduated_at',
     ];
 
     /**
@@ -36,6 +40,7 @@ class ChildProfile extends Model
     {
         return [
             'birthday' => 'date',
+            'graduated_at' => 'datetime',
         ];
     }
 
@@ -57,5 +62,35 @@ class ChildProfile extends Model
     public function city(): BelongsTo
     {
         return $this->belongsTo(City::class);
+    }
+
+    public function graduatedToUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'graduated_to_user_id');
+    }
+
+    public function accountUpgrades(): HasMany
+    {
+        return $this->hasMany(ChildAccountUpgrade::class);
+    }
+
+    public function activePendingAccountUpgrade(): HasOne
+    {
+        return $this->hasOne(ChildAccountUpgrade::class)
+            ->where('status', ChildAccountUpgrade::STATUS_PENDING)
+            ->where('expires_at', '>', now())
+            ->latestOfMany();
+    }
+
+    public function isGraduated(): bool
+    {
+        return $this->graduated_at !== null || $this->graduated_to_user_id !== null;
+    }
+
+    public function isEligibleForAccountUpgrade(): bool
+    {
+        return ! $this->isGraduated()
+            && $this->birthday !== null
+            && $this->birthday->lte(today()->subYears(18));
     }
 }

@@ -361,6 +361,45 @@ class AuthApiTest extends TestCase
         Notification::assertSentTo($user, ResetPasswordNotification::class);
     }
 
+    public function test_forgot_password_notification_links_to_frontend_reset_route(): void
+    {
+        Notification::fake();
+
+        $user = User::factory()->create([
+            'email' => 'reset-link@example.com',
+            'email_verified_at' => now(),
+        ]);
+
+        $response = $this->postJson('/api/v1/auth/forgot-password', [
+            'email' => $user->email,
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('message', 'If an account exists for this email address, a password reset link has been sent.');
+
+        Notification::assertSentTo(
+            $user,
+            ResetPasswordNotification::class,
+            function (ResetPasswordNotification $notification) use ($user): bool {
+                $mailMessage = $notification->toMail($user);
+                $actionUrl = (string) $mailMessage->actionUrl;
+                $expectedBaseUrl = rtrim($this->frontendOrigin(), '/');
+
+                $this->assertStringStartsWith($expectedBaseUrl.'/reset-password?', $actionUrl);
+
+                $parsedUrl = parse_url($actionUrl);
+                $this->assertSame('/reset-password', $parsedUrl['path'] ?? null);
+
+                parse_str($parsedUrl['query'] ?? '', $query);
+
+                $this->assertSame($user->email, $query['email'] ?? null);
+                $this->assertNotSame('', trim((string) ($query['token'] ?? '')));
+
+                return true;
+            }
+        );
+    }
+
     public function test_reset_password_updates_credentials_with_valid_token(): void
     {
         $user = User::factory()->create([

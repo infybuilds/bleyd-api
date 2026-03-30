@@ -88,6 +88,31 @@ class ChildProfileApiTest extends TestCase
             ->assertJsonValidationErrors(['children']);
     }
 
+    public function test_parent_cannot_update_child_profile_blader_name(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $parent = User::factory()->create(['blader_name' => 'parent-user']);
+        $parent->assignRole(['player', 'parent']);
+
+        $childProfile = ChildProfile::factory()->create([
+            'parent_user_id' => $parent->id,
+            'blader_name' => 'kid-one',
+        ]);
+
+        Sanctum::actingAs($parent);
+
+        $this->patchJson("/api/v1/parent/children/{$childProfile->id}", [
+            'blader_name' => 'kid-renamed',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['blader_name']);
+
+        $this->assertDatabaseHas('child_profiles', [
+            'id' => $childProfile->id,
+            'blader_name' => 'kid-one',
+        ]);
+    }
+
     public function test_parent_cannot_create_child_profile_with_blader_name_taken_by_real_user(): void
     {
         $this->seed(RbacSeeder::class);

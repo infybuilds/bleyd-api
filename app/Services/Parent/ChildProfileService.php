@@ -95,8 +95,9 @@ class ChildProfileService
         $childProfile = $this->scopedChildProfile($parent, $childProfile);
 
         if (array_key_exists('blader_name', $attributes)) {
-            $this->ensureBladerNameIsAvailable((string) $attributes['blader_name'], $childProfile->id);
-            $attributes['blader_name'] = trim((string) $attributes['blader_name']);
+            throw ValidationException::withMessages([
+                'blader_name' => ['Blader names are permanent and cannot be changed.'],
+            ]);
         }
 
         if (array_key_exists('first_name', $attributes)) {

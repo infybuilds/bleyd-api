@@ -23,6 +23,8 @@ class TournamentSwissSetting extends Model
             'points_game_win' => 'decimal:2',
             'points_game_tie' => 'decimal:2',
             'points_bye' => 'decimal:2',
+            'total_rounds' => 'integer',
+            'initial_total_rounds' => 'integer',
         ];
     }
 

@@ -38,6 +38,7 @@ Route::prefix('v1')->group(function (): void {
         ->middleware('throttle:auth-resend-verification');
     Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])
         ->middleware('throttle:auth-login');
+    Route::get('/auth/session', [AuthController::class, 'session']);
     Route::get('/auth/child-account-upgrades/{token}', [ChildAccountUpgradeController::class, 'show']);
     Route::post('/auth/child-account-upgrades/{token}/complete', [ChildAccountUpgradeController::class, 'complete'])
         ->middleware('throttle:auth-login');
@@ -167,6 +168,11 @@ Route::prefix('v1')->group(function (): void {
         Route::post(
             '/tournaments/{tournament}/bracket/swiss/generate-next-round',
             [TournamentBracketGenerationController::class, 'generateSwissNextRound']
+        );
+        Route::match(
+            ['put', 'patch'],
+            '/tournaments/{tournament}/bracket/swiss/settings',
+            [TournamentBracketGenerationController::class, 'updateSwissRounds']
         );
         Route::post(
             '/tournaments/{tournament}/bracket/double-stage/generate-finals',

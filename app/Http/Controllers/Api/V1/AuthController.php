@@ -9,15 +9,13 @@ use App\Http\Requests\Api\V1\RegisterRequest;
 use App\Http\Requests\Api\V1\ResetPasswordRequest;
 use App\Http\Requests\Api\V1\ResendVerificationRequest;
 use App\Http\Requests\Api\V1\UpdateProfileRequest;
-use App\Http\Resources\Api\V1\PlayerProfileResource;
+use App\Http\Resources\Api\V1\AuthSessionResource;
 use App\Models\ChildProfile;
-use App\Models\PlayerProfile;
-use App\Models\RankingScore;
 use App\Models\User;
 use App\Models\UserAddress;
 use App\Services\Auth\ActivePlayerProfileResolver;
+use App\Services\Auth\AuthSessionPayloadService;
 use App\Services\Auth\PlayerProfileSyncService;
-use App\Services\Auth\UserCapabilitiesService;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Auth\Events\Verified;
 use Illuminate\Http\JsonResponse;
@@ -35,7 +33,7 @@ use Spatie\Permission\Models\Role;
 class AuthController extends Controller
 {
     public function __construct(
-        private readonly UserCapabilitiesService $userCapabilitiesService,
+        private readonly AuthSessionPayloadService $authSessionPayloadService,
         private readonly PlayerProfileSyncService $playerProfileSyncService,
         private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
     ) {}
@@ -80,10 +78,13 @@ class AuthController extends Controller
         $this->playerProfileSyncService->ensureAccountProfileFor($user);
         $user->sendEmailVerificationNotification();
 
-        return response()->json([
+        return (new AuthSessionResource([
             'message' => 'Registration successful. Please verify your email before login.',
-            ...$this->serializeProfileResponse($user, $this->playerProfileSyncService->ensureAccountProfileFor($user)),
-        ], 201);
+            ...$this->authSessionPayloadService->profilePayload(
+                $user,
+                $this->playerProfileSyncService->ensureAccountProfileFor($user),
+            ),
+        ]))->response()->setStatusCode(201);
     }
 
     public function login(LoginRequest $request): JsonResponse
@@ -125,9 +126,29 @@ class AuthController extends Controller
         $user->loadMissing(['address.region', 'address.province', 'address.city']);
         $activeProfile = $this->activePlayerProfileResolver->resolveForUser($user);
 
-        return response()->json([
-            ...$this->serializeProfileResponse($user, $activeProfile),
-        ]);
+        return (new AuthSessionResource(
+            $this->authSessionPayloadService->profilePayload($user, $activeProfile)
+        ))->response();
+    }
+
+    public function session(Request $request): JsonResponse
+    {
+        $user = Auth::guard('web')->user();
+
+        if (! $user instanceof User) {
+            return (new AuthSessionResource($this->authSessionPayloadService->guestPayload()))
+                ->response();
+        }
+
+        $user->loadMissing(['address.region', 'address.province', 'address.city']);
+        $activeProfile = $this->activePlayerProfileResolver->resolveForUser(
+            $user,
+            $request->header(ActivePlayerProfileResolver::HEADER_NAME),
+        );
+
+        return (new AuthSessionResource(
+            $this->authSessionPayloadService->sessionPayload($user, $activeProfile)
+        ))->response();
     }
 
     public function resendVerification(ResendVerificationRequest $request): JsonResponse
@@ -240,9 +261,9 @@ class AuthController extends Controller
         $user->loadMissing(['address.region', 'address.province', 'address.city']);
         $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
 
-        return response()->json([
-            ...$this->serializeProfileResponse($user, $activeProfile),
-        ]);
+        return (new AuthSessionResource(
+            $this->authSessionPayloadService->profilePayload($user, $activeProfile)
+        ))->response();
     }
 
     public function updateProfile(UpdateProfileRequest $request): JsonResponse
@@ -309,82 +330,10 @@ class AuthController extends Controller
         $user->loadMissing(['address.region', 'address.province', 'address.city']);
         $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
 
-        return response()->json([
+        return (new AuthSessionResource([
             'message' => 'Profile updated successfully.',
-            ...$this->serializeProfileResponse($user, $activeProfile),
-        ]);
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function serializeProfileResponse(User $user, PlayerProfile $activeProfile): array
-    {
-        $profiles = $this->activePlayerProfileResolver->listForUser($user);
-
-        return [
-            'account' => $this->serializeAccount($user),
-            'active_profile' => (new PlayerProfileResource($activeProfile))->resolve(),
-            'profiles' => PlayerProfileResource::collection($profiles)->resolve(),
-            'user' => $this->serializeUser($user, $activeProfile),
-        ];
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function serializeAccount(User $user): array
-    {
-        return [
-            'id' => $user->id,
-            'email' => $user->email,
-            'blader_name' => $user->blader_name,
-            'roles' => $user->getRoleNames()->values()->all(),
-        ];
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function serializeUser(User $user, PlayerProfile $activeProfile): array
-    {
-        $capabilities = $this->userCapabilitiesService->toArray($user, $activeProfile);
-        $activeRoles = $activeProfile->kind === 'child'
-            ? ['player']
-            : $user->getRoleNames()->values()->all();
-
-        return [
-            'id' => $activeProfile->id,
-            'account_user_id' => $user->id,
-            'active_profile_id' => $activeProfile->id,
-            'active_profile_kind' => $activeProfile->kind,
-            'first_name' => $activeProfile->first_name,
-            'last_name' => $activeProfile->last_name,
-            'gender' => $activeProfile->gender,
-            'birthday' => $activeProfile->birthday?->toDateString(),
-            'blader_name' => $activeProfile->blader_name,
-            'profile_image_path' => $activeProfile->profile_image_path,
-            'profile_image_url' => $this->profileImageUrl($activeProfile->profile_image_path),
-            'email' => $activeProfile->kind === 'child' ? null : $user->email,
-            'email_verified_at' => $activeProfile->kind === 'child' ? null : $user->email_verified_at,
-            'roles' => $activeRoles,
-            'capabilities' => $capabilities,
-            'ranking_points' => (float) (RankingScore::query()
-                ->where('player_profile_id', $activeProfile->id)
-                ->whereHas('leaderboard', fn ($q) => $q->where('is_active', true)->where('scope_level', 'global'))
-                ->sum('points') ?? 0),
-            'address' => [
-                'region_id' => $activeProfile->region_id,
-                'province_id' => $activeProfile->province_id,
-                'city_id' => $activeProfile->city_id,
-                'region' => $activeProfile->region?->name,
-                'province' => $activeProfile->province?->name,
-                'city' => $activeProfile->city?->name,
-            ],
-            'children_count' => $activeProfile->kind === 'child'
-                ? null
-                : $this->userCapabilitiesService->countManagedChildrenFor($user),
-        ];
+            ...$this->authSessionPayloadService->profilePayload($user, $activeProfile),
+        ]))->response();
     }
 
     /**
@@ -450,12 +399,4 @@ class AuthController extends Controller
         }
     }
 
-    private function profileImageUrl(?string $path): ?string
-    {
-        if (! $path) {
-            return null;
-        }
-
-        return Storage::disk('public')->url($path);
-    }
 }

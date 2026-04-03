@@ -99,7 +99,7 @@ class StartTournamentService
                 ]),
             };
 
-            $lockedTournament->load(['organizerUser', 'category', 'type', 'format']);
+            $lockedTournament->load(['organizerUser', 'category', 'type', 'format', 'registration', 'swissSettings', 'city']);
             $lockedTournament->loadCount('players');
 
             return [

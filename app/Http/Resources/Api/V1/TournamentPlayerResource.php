@@ -4,6 +4,7 @@ namespace App\Http\Resources\Api\V1;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Facades\Storage;
 
 class TournamentPlayerResource extends JsonResource
 {
@@ -36,6 +37,7 @@ class TournamentPlayerResource extends JsonResource
             'checked_in_at' => $this->checked_in_at,
             'checked_in_by' => $this->checked_in_by,
             'payment_proof_path' => $this->payment_proof_path,
+            'payment_proof_url' => $this->paymentProofUrl($this->payment_proof_path),
             'user' => $this->whenLoaded('playerProfile', function (): ?array {
                 if (! $this->playerProfile) {
                     return null;
@@ -77,5 +79,14 @@ class TournamentPlayerResource extends JsonResource
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];
+    }
+
+    private function paymentProofUrl(?string $path): ?string
+    {
+        if (! is_string($path) || trim($path) === '') {
+            return null;
+        }
+
+        return Storage::disk('public')->url($path);
     }
 }

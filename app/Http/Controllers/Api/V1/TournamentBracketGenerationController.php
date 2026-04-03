@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\UpdateSwissRoundsRequest;
 use App\Http\Resources\Api\V1\TournamentMatchResource;
 use App\Http\Resources\Api\V1\TournamentRoundResource;
 use App\Http\Resources\Api\V1\TournamentResource;
@@ -10,6 +11,7 @@ use App\Models\Tournament;
 use App\Services\Tournament\GenerateDoubleStageFinalsService;
 use App\Services\Tournament\GenerateSwissRoundService;
 use App\Services\Tournament\StartTournamentService;
+use App\Services\Tournament\UpdateTournamentSwissRoundsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -19,7 +21,8 @@ class TournamentBracketGenerationController extends Controller
     public function __construct(
         private readonly GenerateSwissRoundService $generateSwissRoundService,
         private readonly GenerateDoubleStageFinalsService $generateDoubleStageFinalsService,
-        private readonly StartTournamentService $startTournamentService
+        private readonly StartTournamentService $startTournamentService,
+        private readonly UpdateTournamentSwissRoundsService $updateTournamentSwissRoundsService,
     ) {
     }
 
@@ -52,6 +55,20 @@ class TournamentBracketGenerationController extends Controller
                 'meta' => $generated['meta'],
             ],
         ], Response::HTTP_CREATED);
+    }
+
+    public function updateSwissRounds(
+        UpdateSwissRoundsRequest $request,
+        Tournament $tournament
+    ): TournamentResource {
+        $this->ensureOrganizer($request, $tournament);
+
+        $updatedTournament = $this->updateTournamentSwissRoundsService->handle(
+            tournament: $tournament,
+            requestedTotalRounds: (int) $request->integer('total_rounds'),
+        );
+
+        return new TournamentResource($updatedTournament);
     }
 
     public function generateDoubleStageFinals(Request $request, Tournament $tournament): JsonResponse

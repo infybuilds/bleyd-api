@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Services\Tournament\SwissRoundsConfigService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Facades\Storage;
@@ -24,6 +25,9 @@ class TournamentResource extends JsonResource
         $requiresCheckIn = (bool) ($registration?->require_check_in ?? false);
         $checkInAdminOnly = (bool) ($registration?->check_in_admin_only ?? false);
         $viewerCheckedIn = $viewerPlayer?->checked_in_at !== null;
+        $swissConfig = $this->shouldExposeSwissSettings()
+            ? app(SwissRoundsConfigService::class)->resolve($this->resource)
+            : null;
 
         $viewerCanOpen = (bool) (
             $isOrganizerOwner
@@ -79,6 +83,7 @@ class TournamentResource extends JsonResource
                 return [
                     'registration_type' => $this->registration->registration_type,
                     'fee_type' => $this->registration->fee_type,
+                    'fee_amount' => $this->registration->fee_amount,
                     'require_payment' => $this->registration->require_payment,
                     'require_check_in' => $this->registration->require_check_in,
                     'check_in_admin_only' => $this->registration->check_in_admin_only,
@@ -86,6 +91,15 @@ class TournamentResource extends JsonResource
                     'is_tentative' => $this->registration->is_tentative,
                 ];
             }),
+            'swiss_settings' => $this->when(
+                $swissConfig !== null,
+                fn (): array => [
+                    'total_rounds' => $swissConfig['total_rounds'],
+                    'initial_total_rounds' => $swissConfig['initial_total_rounds'],
+                    'minimum_total_rounds' => $swissConfig['minimum_total_rounds'],
+                    'maximum_total_rounds' => $swissConfig['maximum_total_rounds'],
+                ]
+            ),
             'viewer_can_open' => $viewerCanOpen,
             'viewer_requires_check_in' => $viewerRequiresCheckIn,
             'viewer_waiting_for_admin_check_in' => $viewerWaitingForAdminCheckIn,
@@ -157,5 +171,24 @@ class TournamentResource extends JsonResource
         }
 
         return Storage::disk('public')->url($path);
+    }
+
+    private function shouldExposeSwissSettings(): bool
+    {
+        if (! $this->relationLoaded('swissSettings')) {
+            return false;
+        }
+
+        if ($this->swissSettings !== null) {
+            return true;
+        }
+
+        if ($this->relationLoaded('format')) {
+            $formatName = is_string($this->format?->name) ? strtolower(trim($this->format->name)) : null;
+
+            return $formatName === 'swiss';
+        }
+
+        return false;
     }
 }

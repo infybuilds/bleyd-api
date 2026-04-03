@@ -5,6 +5,7 @@ namespace App\Services\Tournament;
 use App\Models\Tournament;
 use App\Models\TournamentMatch;
 use App\Models\TournamentRound;
+use App\Models\TournamentSwissSetting;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Collection;
@@ -13,8 +14,16 @@ use Illuminate\Validation\ValidationException;
 
 class GenerateSwissRoundService
 {
+    public function __construct(
+        private readonly SwissRoundsConfigService $swissRoundsConfigService,
+    ) {}
+
     /**
-     * @return array{round: TournamentRound, matches: Collection<int, TournamentMatch>, meta: array<string, int|null>}
+     * @return array{
+     *     round: TournamentRound,
+     *     matches: Collection<int, TournamentMatch>,
+     *     meta: array<string, int|null>
+     * }
      */
     public function handle(Tournament $tournament): array
     {
@@ -32,13 +41,42 @@ class GenerateSwissRoundService
         }
 
         return DB::transaction(function () use ($tournament): array {
+            $lockedTournament = Tournament::query()
+                ->whereKey($tournament->id)
+                ->with(['format', 'swissSettings'])
+                ->lockForUpdate()
+                ->firstOrFail();
+
             $latestSwissRound = TournamentRound::query()
-                ->where('tournament_id', $tournament->id)
+                ->where('tournament_id', $lockedTournament->id)
                 ->whereRaw("LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?", ['swiss'])
                 ->orderByDesc('round_number')
                 ->orderByDesc('id')
                 ->lockForUpdate()
                 ->first();
+            $settings = TournamentSwissSetting::query()
+                ->where('tournament_id', $lockedTournament->id)
+                ->lockForUpdate()
+                ->first();
+            $swissConfig = $this->swissRoundsConfigService->resolve($lockedTournament, $settings);
+            $hasStoredRoundLimit = $settings instanceof TournamentSwissSetting
+                && $settings->total_rounds !== null;
+
+            if (! $latestSwissRound) {
+                $settings = $this->persistSwissRoundConfigIfMissing($lockedTournament, $settings, $swissConfig);
+                $hasStoredRoundLimit = true;
+                $swissConfig = $this->swissRoundsConfigService->resolve($lockedTournament, $settings);
+            }
+
+            if (
+                $latestSwissRound
+                && $hasStoredRoundLimit
+                && (int) $latestSwissRound->round_number >= $swissConfig['total_rounds']
+            ) {
+                throw ValidationException::withMessages([
+                    'total_rounds' => ['Swiss round limit reached. Increase total rounds before generating another round.'],
+                ]);
+            }
 
             if ($latestSwissRound && $this->roundHasIncompleteMatches($latestSwissRound)) {
                 throw ValidationException::withMessages([
@@ -46,18 +84,18 @@ class GenerateSwissRoundService
                 ]);
             }
 
-            $players = $this->resolveSwissPlayers($tournament);
+            $players = $this->resolveSwissPlayers($lockedTournament);
             if ($players->count() < 2) {
                 throw ValidationException::withMessages([
                     'players' => ['At least two active players are required to generate a swiss round.'],
                 ]);
             }
 
-            $historicalPairs = $this->resolveHistoricalSwissPairs($tournament);
+            $historicalPairs = $this->resolveHistoricalSwissPairs($lockedTournament);
 
             $byePlayerId = null;
             if ($players->count() % 2 === 1) {
-                $byePlayerId = $this->resolveByePlayerId($tournament, $players);
+                $byePlayerId = $this->resolveByePlayerId($lockedTournament, $players);
                 $players = $players->reject(fn (int $playerId): bool => $playerId === $byePlayerId)->values();
             }
 
@@ -69,7 +107,7 @@ class GenerateSwissRoundService
             }
 
             $round = TournamentRound::query()->create([
-                'tournament_id' => $tournament->id,
+                'tournament_id' => $lockedTournament->id,
                 'round_number' => $latestSwissRound ? ((int) $latestSwissRound->round_number + 1) : 1,
                 'bracket' => 'upper',
                 'bracket_type' => 'swiss',
@@ -80,7 +118,7 @@ class GenerateSwissRoundService
 
             foreach ($pairings as [$participant1Id, $participant2Id]) {
                 $createdMatches->push(TournamentMatch::query()->create([
-                    'tournament_id' => $tournament->id,
+                    'tournament_id' => $lockedTournament->id,
                     'round_id' => $round->id,
                     'participant1_id' => $participant1Id,
                     'participant2_id' => $participant2Id,
@@ -91,7 +129,7 @@ class GenerateSwissRoundService
 
             if ($byePlayerId !== null) {
                 $createdMatches->push(TournamentMatch::query()->create([
-                    'tournament_id' => $tournament->id,
+                    'tournament_id' => $lockedTournament->id,
                     'round_id' => $round->id,
                     'participant1_id' => $byePlayerId,
                     'participant2_id' => null,
@@ -113,9 +151,45 @@ class GenerateSwissRoundService
                 'meta' => [
                     'pairings_count' => count($pairings),
                     'bye_player_id' => $byePlayerId,
+                    'configured_total_rounds' => $swissConfig['total_rounds'],
                 ],
             ];
         });
+    }
+
+    /**
+     * @param  array{
+     *     total_rounds: int,
+     *     initial_total_rounds: int,
+     *     minimum_total_rounds: int,
+     *     maximum_total_rounds: int
+     * }  $config
+     */
+    private function persistSwissRoundConfigIfMissing(
+        Tournament $tournament,
+        ?TournamentSwissSetting $settings,
+        array $config
+    ): TournamentSwissSetting {
+        if (
+            $settings instanceof TournamentSwissSetting
+            && $settings->total_rounds !== null
+            && $settings->initial_total_rounds !== null
+        ) {
+            return $settings;
+        }
+
+        return TournamentSwissSetting::query()->updateOrCreate(
+            ['tournament_id' => (int) $tournament->id],
+            [
+                'points_match_win' => $settings?->points_match_win ?? 1.0,
+                'points_match_tie' => $settings?->points_match_tie ?? 0.5,
+                'points_game_win' => $settings?->points_game_win ?? 0.0,
+                'points_game_tie' => $settings?->points_game_tie ?? 0.0,
+                'points_bye' => $settings?->points_bye ?? 1.0,
+                'total_rounds' => $settings?->total_rounds ?? $config['total_rounds'],
+                'initial_total_rounds' => $settings?->initial_total_rounds ?? $config['initial_total_rounds'],
+            ]
+        );
     }
 
     private function roundHasIncompleteMatches(TournamentRound $round): bool

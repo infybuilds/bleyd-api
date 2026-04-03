@@ -6,6 +6,7 @@ use App\Models\ChildProfile;
 use App\Models\ChildAccountUpgrade;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
+use App\Services\Auth\UserCapabilitiesService;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Schema;
@@ -14,7 +15,8 @@ use Illuminate\Validation\ValidationException;
 class ChildProfileService
 {
     public function __construct(
-        private readonly PlayerProfileSyncService $playerProfileSyncService
+        private readonly PlayerProfileSyncService $playerProfileSyncService,
+        private readonly UserCapabilitiesService $userCapabilitiesService,
     ) {}
 
     public function isFeatureAvailable(): bool
@@ -75,6 +77,9 @@ class ChildProfileService
             'last_name' => trim((string) $attributes['last_name']),
             'gender' => (string) $attributes['gender'],
             'birthday' => (string) $attributes['birthday'],
+            'region_id' => $attributes['region_id'] ?? null,
+            'province_id' => $attributes['province_id'] ?? null,
+            'city_id' => $attributes['city_id'] ?? null,
         ])->fresh(['region', 'province', 'city']);
 
         $this->playerProfileSyncService->syncChildProfile($childProfile);
@@ -135,12 +140,14 @@ class ChildProfileService
     /**
      * @return array{count:int,limit:int,remaining:int}
      */
-    public function buildMeta(int $count): array
+    public function buildMeta(User $parent, int $count): array
     {
+        $limit = $this->userCapabilitiesService->childProfileSlotLimitFor($parent);
+
         return [
             'count' => $count,
-            'limit' => ChildProfile::MAX_PROFILES_PER_PARENT,
-            'remaining' => max(0, ChildProfile::MAX_PROFILES_PER_PARENT - $count),
+            'limit' => $limit,
+            'remaining' => max(0, $limit - $count),
         ];
     }
 
@@ -151,12 +158,14 @@ class ChildProfileService
             ->whereNull('graduated_at')
             ->count();
 
-        if ($currentCount < ChildProfile::MAX_PROFILES_PER_PARENT) {
+        $limit = $this->userCapabilitiesService->childProfileSlotLimitFor($parent);
+
+        if ($currentCount < $limit) {
             return;
         }
 
         throw ValidationException::withMessages([
-            'children' => ['You can only manage up to 3 child profiles.'],
+            'children' => ["You can only manage up to {$limit} child profile".($limit === 1 ? '' : 's').'.'],
         ]);
     }
 

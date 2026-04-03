@@ -30,7 +30,7 @@ class SwissStandingsService
             ->get();
 
         $data = $this->buildStatsFromMatches($tournament, $participants, $matches);
-        $standings = $this->sortStandings($data['stats'], $data['head_to_head']);
+        $standings = $this->sortStandings($data['stats']);
 
         return [
             'standings' => $standings,
@@ -44,7 +44,6 @@ class SwissStandingsService
      * @param  Collection<int, TournamentMatch>  $matches
      * @return array{
      *     stats: array<int, array<string, mixed>>,
-     *     head_to_head: array<string, int|null>,
      *     scoring: array<string, float>
      * }
      */
@@ -88,8 +87,6 @@ class SwissStandingsService
                 'tb' => 0,
             ];
         }
-
-        $headToHead = [];
 
         foreach ($matches as $match) {
             if (! $match->participant1_id) {
@@ -164,10 +161,6 @@ class SwissStandingsService
                 }
             }
 
-            $pairKey = $this->pairKey($p1Id, $p2Id);
-            if (! isset($headToHead[$pairKey])) {
-                $headToHead[$pairKey] = $match->winner_player_id ? (int) $match->winner_player_id : null;
-            }
         }
 
         foreach ($stats as $participantId => $record) {
@@ -209,17 +202,15 @@ class SwissStandingsService
 
         return [
             'stats' => $stats,
-            'head_to_head' => $headToHead,
             'scoring' => $scoring,
         ];
     }
 
     /**
      * @param  array<int, array<string, mixed>>  $stats
-     * @param  array<string, int|null>  $headToHead
      * @return array<int, array<string, mixed>>
      */
-    private function sortStandings(array $stats, array $headToHead): array
+    private function sortStandings(array $stats): array
     {
         $groups = [];
         foreach ($stats as $record) {
@@ -233,44 +224,32 @@ class SwissStandingsService
 
         foreach ($groups as $group) {
             usort($group, function (array $a, array $b): int {
+                if ((int) $a['points_scored'] !== (int) $b['points_scored']) {
+                    return (int) $b['points_scored'] <=> (int) $a['points_scored'];
+                }
+
+                if ((int) $a['points_diff'] !== (int) $b['points_diff']) {
+                    return (int) $b['points_diff'] <=> (int) $a['points_diff'];
+                }
+
                 if ((float) $a['buchholz'] !== (float) $b['buchholz']) {
                     return (float) $b['buchholz'] <=> (float) $a['buchholz'];
                 }
 
-                return $this->seedSortValue(isset($a['seed']) ? (int) $a['seed'] : null)
+                $seedComparison = $this->seedSortValue(isset($a['seed']) ? (int) $a['seed'] : null)
                     <=> $this->seedSortValue(isset($b['seed']) ? (int) $b['seed'] : null);
-            });
 
-            if (count($group) === 2 && (float) $group[0]['buchholz'] === (float) $group[1]['buchholz']) {
-                $aId = (int) $group[0]['participant_id'];
-                $bId = (int) $group[1]['participant_id'];
-                $winner = $this->headToHeadWinner($headToHead, $aId, $bId);
-
-                if ($winner === $bId) {
-                    $group = [$group[1], $group[0]];
+                if ($seedComparison !== 0) {
+                    return $seedComparison;
                 }
-            }
+
+                return (int) $a['participant_id'] <=> (int) $b['participant_id'];
+            });
 
             $standings = array_merge($standings, $group);
         }
 
         return $standings;
-    }
-
-    /**
-     * @param  array<string, int|null>  $headToHead
-     */
-    private function headToHeadWinner(array $headToHead, int $aId, int $bId): ?int
-    {
-        return $headToHead[$this->pairKey($aId, $bId)] ?? null;
-    }
-
-    private function pairKey(int $aId, int $bId): string
-    {
-        $min = min($aId, $bId);
-        $max = max($aId, $bId);
-
-        return $min.'-'.$max;
     }
 
     private function pointsKey(float $points): string

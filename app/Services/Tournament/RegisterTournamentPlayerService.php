@@ -8,10 +8,15 @@ use App\Models\TournamentPlayer;
 use App\Models\TournamentRegistration;
 use App\Models\User;
 use Illuminate\Http\Response;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\ValidationException;
 
 class RegisterTournamentPlayerService
 {
+    public function __construct(
+        private readonly TournamentParticipationGateService $tournamentParticipationGateService,
+    ) {}
+
     /**
      * @param  array<string, mixed>  $payload
      */
@@ -19,7 +24,8 @@ class RegisterTournamentPlayerService
         Tournament $tournament,
         User $actor,
         PlayerProfile $activeProfile,
-        array $payload
+        array $payload,
+        ?UploadedFile $paymentProofUpload = null,
     ): TournamentPlayer {
         $this->ensureUserCanJoinTournaments($actor);
         $this->ensureTournamentOpenForRegistration($tournament);
@@ -43,6 +49,13 @@ class RegisterTournamentPlayerService
         abort_if(! $targetOwner instanceof User, Response::HTTP_UNPROCESSABLE_ENTITY, 'Selected player profile has no owning account.');
         $this->ensureUserCanJoinTournaments($targetOwner);
 
+        $paymentProofPath = $this->resolvePaymentProofPath(
+            tournament: $tournament,
+            targetProfileId: $targetProfileId,
+            paymentProofUpload: $paymentProofUpload,
+            existingPath: $payload['payment_proof_path'] ?? null,
+        );
+
         $alreadyJoined = TournamentPlayer::query()
             ->where('tournament_id', $tournament->id)
             ->where('player_profile_id', $targetProfileId)
@@ -57,9 +70,13 @@ class RegisterTournamentPlayerService
         $payload['tournament_id'] = $tournament->id;
         $payload['user_id'] = $targetOwner->id;
         $payload['player_profile_id'] = $targetProfileId;
+        $payload['payment_proof_path'] = $paymentProofPath;
+        unset($payload['payment_proof_file']);
 
         if (! $isOrganizer) {
             unset($payload['status'], $payload['check_in']);
+
+            $this->ensurePaymentProofProvided($registration, $paymentProofPath);
 
             $requiresCheckIn = (bool) ($registration?->require_check_in ?? false);
             $checkInAdminOnly = (bool) ($registration?->check_in_admin_only ?? false);
@@ -93,17 +110,7 @@ class RegisterTournamentPlayerService
 
     private function ensureTournamentOpenForRegistration(Tournament $tournament): void
     {
-        if (in_array($tournament->status, ['ongoing', 'completed', 'cancelled'], true)) {
-            throw ValidationException::withMessages([
-                'status' => ['Registration is closed because this tournament has already started or finished.'],
-            ]);
-        }
-
-        if ($tournament->starts_at !== null && now()->greaterThanOrEqualTo($tournament->starts_at)) {
-            throw ValidationException::withMessages([
-                'starts_at' => ['Registration is closed because this tournament has already started.'],
-            ]);
-        }
+        $this->tournamentParticipationGateService->ensureTournamentOpenForRegistration($tournament);
     }
 
     private function ensureSelfSignupAllowed(?TournamentRegistration $registration): void
@@ -135,5 +142,44 @@ class RegisterTournamentPlayerService
                 'max_players' => ['Tournament is already full.'],
             ]);
         }
+    }
+
+    private function ensurePaymentProofProvided(
+        ?TournamentRegistration $registration,
+        ?string $paymentProofPath,
+    ): void {
+        if (($registration?->require_payment ?? false) !== true) {
+            return;
+        }
+
+        if (is_string($paymentProofPath) && trim($paymentProofPath) !== '') {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'payment_proof_file' => ['Payment proof is required for paid tournaments.'],
+        ]);
+    }
+
+    private function resolvePaymentProofPath(
+        Tournament $tournament,
+        int $targetProfileId,
+        ?UploadedFile $paymentProofUpload,
+        mixed $existingPath,
+    ): ?string {
+        if ($paymentProofUpload instanceof UploadedFile) {
+            return $paymentProofUpload->store(
+                "tournament-payment-proofs/{$tournament->id}/{$targetProfileId}",
+                'public',
+            );
+        }
+
+        if (! is_string($existingPath)) {
+            return null;
+        }
+
+        $normalized = trim($existingPath);
+
+        return $normalized !== '' ? $normalized : null;
     }
 }

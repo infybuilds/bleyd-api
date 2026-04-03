@@ -15,7 +15,10 @@ class DuelHistoryResource extends JsonResource
     {
         /** @var Battle $battle */
         $battle = $this->resource;
-        $actorId = max(0, (int) $request->header('X-Resolved-Active-Player-Profile', '0'));
+        $actorId = max(
+            0,
+            (int) ($battle->resolved_actor_profile_id ?? $request->header('X-Resolved-Active-Player-Profile', '0'))
+        );
 
         $isTarget = $actorId > 0 && (int) $battle->player_profile_id === $actorId;
         $opponent = $isTarget ? $battle->challengerProfile : $battle->playerProfile;
@@ -32,6 +35,7 @@ class DuelHistoryResource extends JsonResource
             'points_delta' => $battle->actor_points_delta !== null
                 ? (float) $battle->actor_points_delta
                 : null,
+            'duration_seconds' => $this->resolveDurationSeconds($battle),
             'started_at' => $battle->started_at,
             'ended_at' => $battle->ended_at,
             'occurred_at' => $battle->ended_at ?? $battle->created_at,
@@ -58,5 +62,18 @@ class DuelHistoryResource extends JsonResource
         }
 
         return 'pending';
+    }
+
+    private function resolveDurationSeconds(Battle $battle): ?int
+    {
+        if (! $battle->started_at || ! $battle->ended_at) {
+            return null;
+        }
+
+        if ($battle->ended_at->lt($battle->started_at)) {
+            return null;
+        }
+
+        return (int) $battle->started_at->diffInSeconds($battle->ended_at);
     }
 }

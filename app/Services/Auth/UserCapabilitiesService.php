@@ -113,8 +113,55 @@ class UserCapabilitiesService
     {
         return ParentRequest::query()
             ->where('requester_user_id', (int) $user->id)
-            ->where('status', 'for_verification')
+            ->where('request_type', ParentRequest::TYPE_PARENT_ACCESS)
+            ->where('status', ParentRequest::STATUS_FOR_VERIFICATION)
             ->exists();
+    }
+
+    public function hasPendingAdditionalChildSlotRequest(User $user): bool
+    {
+        return ParentRequest::query()
+            ->where('requester_user_id', (int) $user->id)
+            ->where('request_type', ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT)
+            ->where('status', ParentRequest::STATUS_FOR_VERIFICATION)
+            ->exists();
+    }
+
+    public function approvedAdditionalChildSlotsFor(User $user): int
+    {
+        return (int) ParentRequest::query()
+            ->where('requester_user_id', (int) $user->id)
+            ->where('request_type', ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT)
+            ->where('status', ParentRequest::STATUS_APPROVED)
+            ->sum('requested_additional_slots');
+    }
+
+    public function childProfileSlotLimitFor(User $user): int
+    {
+        return ChildProfile::MAX_PROFILES_PER_PARENT + $this->approvedAdditionalChildSlotsFor($user);
+    }
+
+    public function canRequestAdditionalChildSlot(User $user, ?PlayerProfile $activeProfile = null): bool
+    {
+        if ($activeProfile?->kind === 'child') {
+            return false;
+        }
+
+        if (! $user->hasRole('parent') || ! $this->canUseChildProfileFeatures()) {
+            return false;
+        }
+
+        if ($this->hasPendingAdditionalChildSlotRequest($user)) {
+            return false;
+        }
+
+        $count = $this->countManagedChildrenFor($user);
+
+        if ($count === null) {
+            return false;
+        }
+
+        return $count >= $this->childProfileSlotLimitFor($user);
     }
 
     public function canRequestParent(User $user, ?PlayerProfile $activeProfile = null): bool
@@ -152,6 +199,10 @@ class UserCapabilitiesService
                 'can_request_parent' => false,
                 'has_pending_parent_request' => false,
                 'pending_parent_request_id' => null,
+                'can_request_additional_child_slot' => false,
+                'has_pending_additional_child_slot_request' => false,
+                'pending_additional_child_slot_request_id' => null,
+                'child_profile_slot_limit' => 0,
                 'can_review_parent_requests' => false,
                 'is_parent' => false,
                 'can_view_children' => false,
@@ -168,13 +219,23 @@ class UserCapabilitiesService
         $canAccessAdminPanel = $user->hasRole('admin');
         $pendingParentRequest = ParentRequest::query()
             ->where('requester_user_id', (int) $user->id)
-            ->where('status', 'for_verification')
+            ->where('request_type', ParentRequest::TYPE_PARENT_ACCESS)
+            ->where('status', ParentRequest::STATUS_FOR_VERIFICATION)
             ->first(['id']);
         $hasPendingParentRequest = $pendingParentRequest !== null;
         $isParentRequestRoleEligible = $this->isParentRequestRoleEligible($user);
+        $pendingAdditionalChildSlotRequest = ParentRequest::query()
+            ->where('requester_user_id', (int) $user->id)
+            ->where('request_type', ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT)
+            ->where('status', ParentRequest::STATUS_FOR_VERIFICATION)
+            ->first(['id']);
+        $hasPendingAdditionalChildSlotRequest = $pendingAdditionalChildSlotRequest !== null;
 
         $isParent = $user->hasRole('parent');
         $canUseChildProfileFeatures = $this->canUseChildProfileFeatures();
+        $childProfileSlotLimit = $isParent && $canUseChildProfileFeatures
+            ? $this->childProfileSlotLimitFor($user)
+            : 0;
 
         return [
             'can_access_admin_panel' => $canAccessAdminPanel,
@@ -186,6 +247,10 @@ class UserCapabilitiesService
             'can_request_parent' => $this->canRequestParent($user, $activeProfile),
             'has_pending_parent_request' => $hasPendingParentRequest,
             'pending_parent_request_id' => $pendingParentRequest?->id,
+            'can_request_additional_child_slot' => $this->canRequestAdditionalChildSlot($user, $activeProfile),
+            'has_pending_additional_child_slot_request' => $hasPendingAdditionalChildSlotRequest,
+            'pending_additional_child_slot_request_id' => $pendingAdditionalChildSlotRequest?->id,
+            'child_profile_slot_limit' => $childProfileSlotLimit,
             'can_review_parent_requests' => $this->canReviewParentRequests($user, $activeProfile),
             'is_parent' => $isParent,
             'can_view_children' => $canUseChildProfileFeatures && $isParent,

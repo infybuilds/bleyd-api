@@ -216,6 +216,19 @@ class AuthApiTest extends TestCase
         $this->assertSame('child-login-player', $childProfile->blader_name);
     }
 
+    public function test_auth_session_returns_guest_payload_without_cookie_session(): void
+    {
+        $this
+            ->withHeader('Origin', $this->frontendOrigin())
+            ->getJson('/api/v1/auth/session')
+            ->assertOk()
+            ->assertJsonPath('authenticated', false)
+            ->assertJsonPath('account', null)
+            ->assertJsonPath('active_profile', null)
+            ->assertJsonPath('user', null)
+            ->assertJsonPath('profiles', []);
+    }
+
     public function test_frontend_login_establishes_cookie_session_for_follow_up_profile_requests(): void
     {
         $password = 'password123';
@@ -243,6 +256,14 @@ class AuthApiTest extends TestCase
             ->getJson('/api/v1/auth/profile')
             ->assertOk()
             ->assertJsonPath('user.id', $user->id);
+
+        $this
+            ->withHeader('Origin', $this->frontendOrigin())
+            ->getJson('/api/v1/auth/session')
+            ->assertOk()
+            ->assertJsonPath('authenticated', true)
+            ->assertJsonPath('user.id', $user->id)
+            ->assertJsonPath('account.id', $user->id);
     }
 
     public function test_frontend_logout_invalidates_cookie_session(): void
@@ -299,6 +320,14 @@ class AuthApiTest extends TestCase
             ->withCookie($sessionCookieName, $authenticatedSessionId)
             ->getJson('/api/v1/auth/profile')
             ->assertUnauthorized();
+
+        $this
+            ->withHeader('Origin', $this->frontendOrigin())
+            ->withCookie($sessionCookieName, $authenticatedSessionId)
+            ->getJson('/api/v1/auth/session')
+            ->assertOk()
+            ->assertJsonPath('authenticated', false)
+            ->assertJsonPath('user', null);
     }
 
     public function test_resend_verification_uses_generic_message_and_only_notifies_unverified_users(): void
@@ -394,6 +423,35 @@ class AuthApiTest extends TestCase
 
                 $this->assertSame($user->email, $query['email'] ?? null);
                 $this->assertNotSame('', trim((string) ($query['token'] ?? '')));
+
+                return true;
+            }
+        );
+    }
+
+    public function test_forgot_password_notification_uses_bleyd_branded_mail_copy(): void
+    {
+        Notification::fake();
+
+        $user = User::factory()->create([
+            'email' => 'reset-branding@example.com',
+            'email_verified_at' => now(),
+        ]);
+
+        $this->postJson('/api/v1/auth/forgot-password', [
+            'email' => $user->email,
+        ])->assertOk();
+
+        Notification::assertSentTo(
+            $user,
+            ResetPasswordNotification::class,
+            function (ResetPasswordNotification $notification) use ($user): bool {
+                $mailMessage = $notification->toMail($user);
+
+                $this->assertSame('Reset your Bleyd password', $mailMessage->subject);
+                $this->assertSame('Reset your Bleyd password', $mailMessage->greeting);
+                $this->assertSame('Reset Password', $mailMessage->actionText);
+                $this->assertSame('Regards, Bleyd PH', $mailMessage->salutation);
 
                 return true;
             }
@@ -529,6 +587,9 @@ class AuthApiTest extends TestCase
             ->assertJsonPath('user.capabilities.is_parent', false)
             ->assertJsonPath('user.capabilities.can_view_children', false)
             ->assertJsonPath('user.capabilities.can_request_parent', true)
+            ->assertJsonPath('user.capabilities.can_request_additional_child_slot', false)
+            ->assertJsonPath('user.capabilities.has_pending_additional_child_slot_request', false)
+            ->assertJsonPath('user.capabilities.child_profile_slot_limit', 0)
             ->assertJsonPath('user.children_count', null);
     }
 
@@ -551,6 +612,9 @@ class AuthApiTest extends TestCase
             ->assertJsonPath('user.capabilities.is_parent', false)
             ->assertJsonPath('user.capabilities.can_view_children', false)
             ->assertJsonPath('user.capabilities.can_request_parent', true)
+            ->assertJsonPath('user.capabilities.can_request_additional_child_slot', false)
+            ->assertJsonPath('user.capabilities.has_pending_additional_child_slot_request', false)
+            ->assertJsonPath('user.capabilities.child_profile_slot_limit', 0)
             ->assertJsonPath('user.children_count', null);
     }
 
@@ -574,6 +638,9 @@ class AuthApiTest extends TestCase
         $response->assertOk()
             ->assertJsonPath('user.capabilities.is_parent', true)
             ->assertJsonPath('user.capabilities.can_view_children', true)
+            ->assertJsonPath('user.capabilities.can_request_additional_child_slot', true)
+            ->assertJsonPath('user.capabilities.has_pending_additional_child_slot_request', false)
+            ->assertJsonPath('user.capabilities.child_profile_slot_limit', 1)
             ->assertJsonPath('user.children_count', 2);
     }
 
@@ -602,7 +669,10 @@ class AuthApiTest extends TestCase
             ->assertJsonPath('user.capabilities.can_request_organizer', true)
             ->assertJsonPath('user.capabilities.has_pending_organizer_request', false)
             ->assertJsonPath('user.capabilities.can_request_parent', true)
-            ->assertJsonPath('user.capabilities.has_pending_parent_request', false);
+            ->assertJsonPath('user.capabilities.has_pending_parent_request', false)
+            ->assertJsonPath('user.capabilities.can_request_additional_child_slot', false)
+            ->assertJsonPath('user.capabilities.has_pending_additional_child_slot_request', false)
+            ->assertJsonPath('user.capabilities.child_profile_slot_limit', 0);
     }
 
     public function test_profile_capabilities_reflect_pending_organizer_request(): void
@@ -644,6 +714,69 @@ class AuthApiTest extends TestCase
             ->assertJsonPath('user.capabilities.can_request_parent', false)
             ->assertJsonPath('user.capabilities.has_pending_parent_request', true)
             ->assertJsonPath('user.capabilities.pending_parent_request_id', 1);
+    }
+
+    public function test_profile_capabilities_reflect_pending_additional_child_slot_request(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+        $user->assignRole(['player', 'parent']);
+
+        ChildProfile::factory()->create([
+            'parent_user_id' => $user->id,
+        ]);
+
+        ParentRequest::query()->create([
+            'requester_user_id' => $user->id,
+            'request_type' => ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT,
+            'requested_additional_slots' => 1,
+            'status' => ParentRequest::STATUS_FOR_VERIFICATION,
+        ]);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->getJson('/api/v1/auth/profile');
+
+        $response->assertOk()
+            ->assertJsonPath('user.capabilities.can_request_additional_child_slot', false)
+            ->assertJsonPath('user.capabilities.has_pending_additional_child_slot_request', true)
+            ->assertJsonPath('user.capabilities.pending_additional_child_slot_request_id', 1)
+            ->assertJsonPath('user.capabilities.child_profile_slot_limit', 1)
+            ->assertJsonPath('user.children_count', 1);
+    }
+
+    public function test_profile_capabilities_reflect_approved_additional_child_slot_request(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $user = User::factory()->create([
+            'email_verified_at' => now(),
+        ]);
+        $user->assignRole(['player', 'parent']);
+
+        ChildProfile::factory()->create([
+            'parent_user_id' => $user->id,
+        ]);
+
+        ParentRequest::query()->create([
+            'requester_user_id' => $user->id,
+            'request_type' => ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT,
+            'requested_additional_slots' => 1,
+            'status' => ParentRequest::STATUS_APPROVED,
+        ]);
+
+        Sanctum::actingAs($user);
+
+        $response = $this->getJson('/api/v1/auth/profile');
+
+        $response->assertOk()
+            ->assertJsonPath('user.capabilities.can_request_additional_child_slot', false)
+            ->assertJsonPath('user.capabilities.has_pending_additional_child_slot_request', false)
+            ->assertJsonPath('user.capabilities.child_profile_slot_limit', 2)
+            ->assertJsonPath('user.children_count', 1);
     }
 
     public function test_moderator_profile_can_review_parent_requests(): void

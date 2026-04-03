@@ -12,13 +12,13 @@ use App\Http\Requests\Api\V1\SubmitBattleResultRequest;
 use App\Http\Resources\Api\V1\BattleResource;
 use App\Http\Resources\Api\V1\DuelHistoryResource;
 use App\Models\Battle;
-use App\Models\IncidentReport;
 use App\Models\PlayerProfile;
 use App\Models\User;
 use App\Services\Auth\ActivePlayerProfileResolver;
 use App\Services\Auth\PlayerProfileSyncService;
 use App\Services\Battle\BattleFinalizationService;
 use App\Services\Battle\BattleInviteTokenService;
+use App\Services\Battle\BattleReportGateService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -44,6 +44,7 @@ class BattleController extends Controller
     public function __construct(
         private readonly BattleInviteTokenService $inviteTokens,
         private readonly BattleFinalizationService $finalizer,
+        private readonly BattleReportGateService $reportGate,
         private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
         private readonly PlayerProfileSyncService $playerProfileSyncService,
     )
@@ -57,7 +58,6 @@ class BattleController extends Controller
         $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
 
         $this->ensureUserCanBattle($account);
-        $this->ensureUserIsNotReportBlocked($account);
 
         $token = $this->inviteTokens->issueFor($activeProfile);
 
@@ -76,7 +76,6 @@ class BattleController extends Controller
         abort_if(! $account, Response::HTTP_UNAUTHORIZED);
         $challenger = $this->activePlayerProfileResolver->resolveForRequest($request);
         $this->ensureUserCanBattle($account);
-        $this->ensureUserIsNotReportBlocked($account);
 
         $target = $this->resolveTargetProfile($request);
         $this->ensureProfileCanBattle($target);
@@ -140,13 +139,12 @@ class BattleController extends Controller
         $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
         $this->ensureUserCanBattle($account);
         $this->runDuelExpiryMaintenanceForUsers([(int) $activeProfile->id]);
-
-        [$hasOpenReport, $openReportId] = $this->resolveOpenReportBlock($account);
+        $duelAccessState = $this->reportGate->forUser($account);
 
         return response()->json([
             'data' => $this->resolveCurrentBattlePayload($activeProfile),
-            'has_open_report' => $hasOpenReport,
-            'open_report_id' => $openReportId,
+            'has_open_report' => $duelAccessState['has_open_report'],
+            'open_report_id' => $duelAccessState['open_report_id'],
         ]);
     }
 
@@ -254,7 +252,11 @@ class BattleController extends Controller
             ->paginate(max(1, min((int) ($filters['per_page'] ?? 20), 100)))
             ->appends($request->query());
 
-        $request->headers->set('X-Resolved-Active-Player-Profile', (string) $activeProfile->id);
+        $history->getCollection()->transform(function (Battle $battle) use ($activeProfile): Battle {
+            $battle->setAttribute('resolved_actor_profile_id', (int) $activeProfile->id);
+
+            return $battle;
+        });
 
         return DuelHistoryResource::collection($history);
     }
@@ -701,38 +703,6 @@ class BattleController extends Controller
         }
     }
 
-    private function ensureUserIsNotReportBlocked(User $user): void
-    {
-        $openReport = IncidentReport::query()
-            ->where('reported_user_id', $user->id)
-            ->whereIn('status', ['open', 'under_review'])
-            ->where('source_type', 'battle')
-            ->orderByDesc('id')
-            ->first();
-
-        if ($openReport) {
-            throw ValidationException::withMessages([
-                'duel' => ['You have an open report. Appeal or concede before starting a new duel.'],
-                'open_report_id' => [(string) $openReport->id],
-            ]);
-        }
-    }
-
-    /**
-     * @return array{bool, int|null}
-     */
-    private function resolveOpenReportBlock(User $user): array
-    {
-        $openReport = IncidentReport::query()
-            ->where('reported_user_id', $user->id)
-            ->whereIn('status', ['open', 'under_review'])
-            ->where('source_type', 'battle')
-            ->orderByDesc('id')
-            ->first();
-
-        return [$openReport !== null, $openReport ? (int) $openReport->id : null];
-    }
-
     private function ensureUserIsBattleParticipant(Battle $battle, PlayerProfile $playerProfile): void
     {
         abort_if(
@@ -1112,15 +1082,15 @@ class BattleController extends Controller
     private function buildDuelStreamPayload(User $account, PlayerProfile $playerProfile): array
     {
         $battlePayload = $this->resolveCurrentBattlePayload($playerProfile);
-        [$hasOpenReport, $openReportId] = $this->resolveOpenReportBlock($account);
+        $duelAccessState = $this->reportGate->forUser($account);
 
         return [
             'duel_id' => $battlePayload['id'] ?? null,
             'status' => $battlePayload['status'] ?? null,
             'server_time' => now()->toIso8601String(),
             'data' => $battlePayload,
-            'has_open_report' => $hasOpenReport,
-            'open_report_id' => $openReportId,
+            'has_open_report' => $duelAccessState['has_open_report'],
+            'open_report_id' => $duelAccessState['open_report_id'],
         ];
     }
 

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Api\V1;
 
+use App\Models\ChildProfile;
 use App\Models\ParentRequest;
 use App\Models\User;
 use Database\Seeders\RbacSeeder;
@@ -29,6 +30,7 @@ class ParentRequestApiTest extends TestCase
 
         $response->assertCreated()
             ->assertJsonPath('data.requester_user_id', $player->id)
+            ->assertJsonPath('data.request_type', ParentRequest::TYPE_PARENT_ACCESS)
             ->assertJsonPath('data.status', 'for_verification');
 
         $this->assertDatabaseHas('parent_requests', [
@@ -64,6 +66,7 @@ class ParentRequestApiTest extends TestCase
 
         $response->assertCreated()
             ->assertJsonPath('data.requester_user_id', $player->id)
+            ->assertJsonPath('data.request_type', ParentRequest::TYPE_PARENT_ACCESS)
             ->assertJsonPath('data.status', 'for_verification')
             ->assertJsonPath('data.id_back_image', null);
 
@@ -88,7 +91,67 @@ class ParentRequestApiTest extends TestCase
         $this->postParentRequest()
             ->assertCreated()
             ->assertJsonPath('data.requester_user_id', $organizer->id)
+            ->assertJsonPath('data.request_type', ParentRequest::TYPE_PARENT_ACCESS)
             ->assertJsonPath('data.status', 'for_verification');
+    }
+
+    public function test_parent_can_submit_additional_child_slot_request_when_at_capacity(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $parent = User::factory()->create();
+        $parent->assignRole(['player', 'parent']);
+        ChildProfile::factory()->create([
+            'parent_user_id' => $parent->id,
+        ]);
+
+        Sanctum::actingAs($parent);
+        Storage::fake('local');
+
+        $response = $this->postParentRequest([
+            'request_type' => ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT,
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.request_type', ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT)
+            ->assertJsonPath('data.requested_additional_slots', 1)
+            ->assertJsonPath('data.status', ParentRequest::STATUS_FOR_VERIFICATION);
+
+        $this->assertDatabaseHas('parent_requests', [
+            'requester_user_id' => $parent->id,
+            'request_type' => ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT,
+            'requested_additional_slots' => 1,
+            'status' => ParentRequest::STATUS_FOR_VERIFICATION,
+        ]);
+    }
+
+    public function test_parent_cannot_submit_additional_child_slot_request_before_reaching_capacity(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $parent = User::factory()->create();
+        $parent->assignRole(['player', 'parent']);
+
+        Sanctum::actingAs($parent);
+
+        $this->postParentRequest([
+            'request_type' => ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['children']);
+    }
+
+    public function test_non_parent_cannot_submit_additional_child_slot_request(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+
+        Sanctum::actingAs($player);
+
+        $this->postParentRequest([
+            'request_type' => ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT,
+        ])->assertForbidden();
     }
 
     public function test_user_cannot_submit_duplicate_pending_parent_application(): void
@@ -185,6 +248,7 @@ class ParentRequestApiTest extends TestCase
 
             $response->assertOk()
                 ->assertJsonPath('data.status', $status)
+                ->assertJsonPath('data.request_type', ParentRequest::TYPE_PARENT_ACCESS)
                 ->assertJsonPath('data.reviewed_by_user_id', $reviewer->id);
 
             $applicant->refresh();
@@ -204,6 +268,36 @@ class ParentRequestApiTest extends TestCase
             $applicant->syncRoles('player');
             $this->app['auth']->forgetGuards();
         }
+    }
+
+    public function test_admin_can_review_additional_child_slot_request_without_assigning_roles(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $parent = User::factory()->create();
+        $parent->assignRole(['player', 'parent']);
+
+        $request = ParentRequest::query()->create([
+            'requester_user_id' => $parent->id,
+            'request_type' => ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT,
+            'requested_additional_slots' => 1,
+            'status' => ParentRequest::STATUS_FOR_VERIFICATION,
+        ]);
+
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+        Sanctum::actingAs($admin);
+
+        $this->patchJson("/api/v1/parent-requests/{$request->id}", [
+            'status' => ParentRequest::STATUS_APPROVED,
+        ])->assertOk()
+            ->assertJsonPath('data.request_type', ParentRequest::TYPE_ADDITIONAL_CHILD_SLOT)
+            ->assertJsonPath('data.requested_additional_slots', 1)
+            ->assertJsonPath('data.status', ParentRequest::STATUS_APPROVED);
+
+        $parent->refresh();
+        $this->assertTrue($parent->hasRole('parent'));
+        $this->assertTrue($parent->hasRole('player'));
     }
 
     public function test_user_can_cancel_own_pending_parent_application(): void
@@ -268,13 +362,14 @@ class ParentRequestApiTest extends TestCase
     }
 
     /**
-     * @param  array<string, UploadedFile|null>  $overrides
+     * @param  array<string, mixed>  $overrides
      */
     private function postParentRequest(array $overrides = [])
     {
         return $this->post(
             '/api/v1/parent-requests',
             array_merge([
+                'request_type' => ParentRequest::TYPE_PARENT_ACCESS,
                 'id_front_image' => UploadedFile::fake()->image('id-front.jpg'),
                 'id_back_image' => UploadedFile::fake()->image('id-back.jpg'),
             ], $overrides),

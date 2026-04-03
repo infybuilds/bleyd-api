@@ -181,8 +181,8 @@ class IncidentReportController extends Controller
             'is_internal' => false,
         ]);
 
-        // Close the report immediately so ensureUserIsNotReportBlocked no
-        // longer treats it as an active (open / under_review) report.
+        // Close the report immediately so the reported duel dispute no longer
+        // remains open while moderation resolution is recorded.
         $resolvedReport = $this->resolutionService->resolve(
             $report,
             $user,

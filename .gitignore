@@ -27,3 +27,4 @@ Thumbs.db
 scripts/verify-duel-websocket-prereqs.sh
 skills-lock.json
 database/seeders/TestUsersSeeder.php
+database/e2e.sqlite

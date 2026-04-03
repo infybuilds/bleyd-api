@@ -21,7 +21,7 @@ class TournamentStandingsApiTest extends TestCase
     public function test_swiss_standings_endpoint_returns_expected_columns_and_order(): void
     {
         $organizer = User::factory()->create();
-        $users = User::factory()->count(4)->create();
+        $users = User::factory()->count(6)->create();
 
         $format = TournamentFormat::query()->create(['name' => 'swiss']);
 
@@ -36,7 +36,7 @@ class TournamentStandingsApiTest extends TestCase
             'tournament_id' => $tournament->id,
             'points_match_win' => 1.0,
             'points_match_tie' => 0.5,
-            'points_game_win' => 0.25,
+            'points_game_win' => 0.0,
             'points_game_tie' => 0.5,
             'points_bye' => 1.0,
         ]);
@@ -51,7 +51,7 @@ class TournamentStandingsApiTest extends TestCase
             ])
         );
 
-        [$p1, $p2, $p3, $p4] = $players->all();
+        [$p1, $p2, $p3, $p4, $p5, $p6] = $players->all();
 
         $round1 = TournamentRound::query()->create([
             'tournament_id' => $tournament->id,
@@ -73,7 +73,7 @@ class TournamentStandingsApiTest extends TestCase
             'match_number' => 1,
             'participant1_id' => $p1->id,
             'participant2_id' => $p2->id,
-            'participant1_score' => 2,
+            'participant1_score' => 3,
             'participant2_score' => 0,
             'winner_player_id' => $p1->id,
             'status' => 'completed',
@@ -85,7 +85,7 @@ class TournamentStandingsApiTest extends TestCase
             'match_number' => 2,
             'participant1_id' => $p3->id,
             'participant2_id' => $p4->id,
-            'participant1_score' => 2,
+            'participant1_score' => 3,
             'participant2_score' => 0,
             'winner_player_id' => $p3->id,
             'status' => 'completed',
@@ -93,13 +93,25 @@ class TournamentStandingsApiTest extends TestCase
 
         TournamentMatch::query()->create([
             'tournament_id' => $tournament->id,
+            'round_id' => $round1->id,
+            'match_number' => 3,
+            'participant1_id' => $p5->id,
+            'participant2_id' => $p6->id,
+            'participant1_score' => 3,
+            'participant2_score' => 0,
+            'winner_player_id' => $p5->id,
+            'status' => 'completed',
+        ]);
+
+        TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
             'round_id' => $round2->id,
             'match_number' => 1,
-            'participant1_id' => $p3->id,
+            'participant1_id' => $p4->id,
             'participant2_id' => $p1->id,
-            'participant1_score' => 2,
-            'participant2_score' => 0,
-            'winner_player_id' => $p3->id,
+            'participant1_score' => 3,
+            'participant2_score' => 1,
+            'winner_player_id' => $p4->id,
             'status' => 'completed',
         ]);
 
@@ -108,10 +120,22 @@ class TournamentStandingsApiTest extends TestCase
             'round_id' => $round2->id,
             'match_number' => 2,
             'participant1_id' => $p2->id,
-            'participant2_id' => $p4->id,
-            'participant1_score' => 2,
+            'participant2_id' => $p6->id,
+            'participant1_score' => 3,
             'participant2_score' => 0,
             'winner_player_id' => $p2->id,
+            'status' => 'completed',
+        ]);
+
+        TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $round2->id,
+            'match_number' => 3,
+            'participant1_id' => $p5->id,
+            'participant2_id' => $p3->id,
+            'participant1_score' => 1,
+            'participant2_score' => 0,
+            'winner_player_id' => $p5->id,
             'status' => 'completed',
         ]);
 
@@ -120,16 +144,37 @@ class TournamentStandingsApiTest extends TestCase
         $response->assertOk()
             ->assertJsonPath('data.mode', 'swiss')
             ->assertJsonPath('data.columns.0', 'rank')
-            ->assertJsonPath('data.standings.0.participant_id', $p3->id)
-            ->assertJsonPath('data.standings.1.participant_id', $p1->id)
-            ->assertJsonPath('data.standings.2.participant_id', $p2->id)
-            ->assertJsonPath('data.standings.0.match_w_l_t', '2 - 0 - 0');
+            ->assertJsonPath('data.columns.4', 'pts_scored')
+            ->assertJsonPath('data.standings.0.participant_id', $p5->id)
+            ->assertJsonPath('data.standings.1.match_w_l_t', '1 - 1 - 0');
 
         $standings = $response->json('data.standings');
+        $participantIds = array_column($standings, 'participant_id');
+        $standingsByParticipantId = [];
 
-        $this->assertGreaterThan(
-            (float) $standings[2]['buchholz'],
-            (float) $standings[1]['buchholz']
+        foreach ($standings as $row) {
+            $standingsByParticipantId[$row['participant_id']] = $row;
+        }
+
+        $this->assertSame(4, $standingsByParticipantId[$p1->id]['pts_scored']);
+        $this->assertSame(3, $standingsByParticipantId[$p3->id]['pts_scored']);
+        $this->assertSame(2, $standingsByParticipantId[$p3->id]['pts_diff']);
+        $this->assertSame(0, $standingsByParticipantId[$p2->id]['pts_diff']);
+        $this->assertLessThan(
+            array_search($p3->id, $participantIds, true),
+            array_search($p1->id, $participantIds, true)
+        );
+        $this->assertLessThan(
+            array_search($p2->id, $participantIds, true),
+            array_search($p3->id, $participantIds, true)
+        );
+        $this->assertLessThan(
+            array_search($p4->id, $participantIds, true),
+            array_search($p2->id, $participantIds, true)
+        );
+        $this->assertLessThan(
+            (float) $standingsByParticipantId[$p3->id]['buchholz'],
+            (float) $standingsByParticipantId[$p1->id]['buchholz']
         );
     }
 

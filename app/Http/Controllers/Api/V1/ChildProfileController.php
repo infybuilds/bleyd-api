@@ -27,7 +27,7 @@ class ChildProfileController extends Controller
 
         return response()->json([
             'data' => ChildProfileResource::collection($profiles)->resolve(),
-            'meta' => $this->childProfileService->buildMeta($profiles->count()),
+            'meta' => $this->childProfileService->buildMeta($actor, $profiles->count()),
         ]);
     }
 
@@ -36,7 +36,10 @@ class ChildProfileController extends Controller
         $actor = $request->user();
         abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
 
-        $childProfile = $this->childProfileService->createForParent($actor, $request->validated());
+        $childProfile = $this->childProfileService->createForParent(
+            $actor,
+            array_merge($request->validated(), $request->resolvedLocation() ?? [])
+        );
 
         return response()->json([
             'message' => 'Child profile created.',
@@ -61,7 +64,11 @@ class ChildProfileController extends Controller
         $actor = $request->user();
         abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
 
-        $childProfile = $this->childProfileService->updateForParent($actor, $childProfile, $request->validated());
+        $childProfile = $this->childProfileService->updateForParent(
+            $actor,
+            $childProfile,
+            array_merge($request->validated(), $request->resolvedLocation() ?? [])
+        );
 
         return response()->json([
             'message' => 'Child profile updated.',

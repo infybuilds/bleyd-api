@@ -15,7 +15,9 @@ class ParentRequestResource extends JsonResource
         return [
             'id' => $this->id,
             'requester_user_id' => $this->requester_user_id,
+            'request_type' => $this->request_type,
             'status' => $this->status,
+            'requested_additional_slots' => $this->requested_additional_slots,
             'id_front_image' => $this->id_front_image,
             'id_back_image' => $this->id_back_image,
             'id_front_image_url' => $this->id_front_image

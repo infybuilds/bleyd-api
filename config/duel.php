@@ -3,6 +3,21 @@
 return [
     /*
     |--------------------------------------------------------------------------
+    | Invite Cache Store
+    |--------------------------------------------------------------------------
+    |
+    | Duel invite tokens must survive across separate HTTP requests. Allow the
+    | invite flow to pin itself to a persistent cache store when needed, such
+    | as E2E runs that use a lightweight local stack.
+    |
+    */
+    'invite_cache_store' => env(
+        'DUEL_INVITE_CACHE_STORE',
+        env('APP_ENV') === 'e2e' ? 'database' : env('CACHE_STORE', 'database'),
+    ),
+
+    /*
+    |--------------------------------------------------------------------------
     | Pending Challenge TTL
     |--------------------------------------------------------------------------
     |

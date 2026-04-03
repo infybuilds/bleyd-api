@@ -48,7 +48,7 @@ class TournamentController extends Controller
         $bannerUpload = $request->file('banner');
         unset($payload['banner']);
         $tournament = $this->createTournamentService->handle($payload, $bannerUpload, $user);
-        $tournament->load(['organizerUser', 'category', 'type', 'format']);
+        $tournament->load(['organizerUser', 'category', 'type', 'format', 'registration', 'swissSettings', 'city']);
         $tournament->loadCount('players');
 
         return (new TournamentResource($tournament))
@@ -58,7 +58,7 @@ class TournamentController extends Controller
 
     public function show(Tournament $tournament): TournamentResource
     {
-        $tournament->load(['organizerUser', 'category', 'type', 'format', 'registration']);
+        $tournament->load(['organizerUser', 'category', 'type', 'format', 'registration', 'swissSettings', 'city']);
         $tournament->loadCount('players');
         $this->attachViewerPlayerContext(request(), [$tournament]);
 
@@ -95,7 +95,7 @@ class TournamentController extends Controller
             Storage::disk('public')->delete($existingBannerPath);
         }
 
-        $tournament->load(['organizerUser', 'category', 'type', 'format']);
+        $tournament->load(['organizerUser', 'category', 'type', 'format', 'registration', 'swissSettings', 'city']);
         $tournament->loadCount('players');
 
         return new TournamentResource($tournament);

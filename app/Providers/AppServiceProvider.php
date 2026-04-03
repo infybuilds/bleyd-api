@@ -48,6 +48,22 @@ class AppServiceProvider extends ServiceProvider
             return "{$frontendBaseUrl}/reset-password?token={$resetToken}&email={$email}";
         });
 
+        ResetPassword::toMailUsing(function (object $notifiable, string $token): MailMessage {
+            $frontendBaseUrl = rtrim((string) config('app.frontend_url', 'http://localhost:5173'), '/');
+            $resetToken = rawurlencode($token);
+            $email = rawurlencode((string) $notifiable->getEmailForPasswordReset());
+            $resetUrl = "{$frontendBaseUrl}/reset-password?token={$resetToken}&email={$email}";
+
+            return (new MailMessage)
+                ->subject('Reset your Bleyd password')
+                ->greeting('Reset your Bleyd password')
+                ->line('We received a request to reset the password for your Bleyd account.')
+                ->action('Reset Password', $resetUrl)
+                ->line('If you did not request a password reset, you can safely ignore this email.')
+                ->line('For your security, this reset link should only be used by you.')
+                ->salutation('Regards, Bleyd PH');
+        });
+
         Route::bind('tournament', function (string $value): Tournament {
             if (ctype_digit($value)) {
                 return Tournament::query()->findOrFail((int) $value);

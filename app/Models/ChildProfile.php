@@ -13,7 +13,7 @@ class ChildProfile extends Model
     /** @use HasFactory<\Database\Factories\ChildProfileFactory> */
     use HasFactory;
 
-    public const MAX_PROFILES_PER_PARENT = 3;
+    public const MAX_PROFILES_PER_PARENT = 1;
 
     /**
      * @var list<string>

@@ -8,6 +8,8 @@ use App\Models\TournamentRegistration;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -121,6 +123,86 @@ class TournamentPlayerRegistrationParityTest extends TestCase
         $this->assertDatabaseMissing('tournament_players', [
             'tournament_id' => $tournament->id,
             'player_profile_id' => $joinerProfileId,
+        ]);
+    }
+
+    public function test_paid_self_join_requires_payment_proof_upload(): void
+    {
+        $organizer = User::factory()->create();
+        $joiner = User::factory()->create();
+        $joinerProfileId = $this->ensureAccountProfileId($joiner);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Paid Registration Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'fee_type' => 'paid',
+            'require_payment' => true,
+            'require_check_in' => false,
+        ]);
+
+        Sanctum::actingAs($joiner);
+
+        $response = $this->withHeader('X-Active-Player-Profile', (string) $joinerProfileId)
+            ->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['payment_proof_file']);
+
+        $this->assertDatabaseMissing('tournament_players', [
+            'tournament_id' => $tournament->id,
+            'player_profile_id' => $joinerProfileId,
+        ]);
+    }
+
+    public function test_paid_self_join_stores_payment_proof_upload(): void
+    {
+        Storage::fake('public');
+
+        $organizer = User::factory()->create();
+        $joiner = User::factory()->create();
+        $joinerProfileId = $this->ensureAccountProfileId($joiner);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Paid Proof Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'fee_type' => 'paid',
+            'require_payment' => true,
+            'require_check_in' => false,
+        ]);
+
+        Sanctum::actingAs($joiner);
+
+        $response = $this->withHeader('X-Active-Player-Profile', (string) $joinerProfileId)
+            ->post("/api/v1/tournaments/{$tournament->id}/players", [
+                'payment_proof_file' => UploadedFile::fake()->image('payment-proof.jpg'),
+            ], ['Accept' => 'application/json']);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.user_id', $joinerProfileId)
+            ->assertJsonPath('data.status', 'active');
+
+        $paymentProofPath = $response->json('data.payment_proof_path');
+        $this->assertIsString($paymentProofPath);
+        Storage::disk('public')->assertExists($paymentProofPath);
+        $response->assertJsonPath('data.payment_proof_url', Storage::disk('public')->url($paymentProofPath));
+
+        $this->assertDatabaseHas('tournament_players', [
+            'tournament_id' => $tournament->id,
+            'player_profile_id' => $joinerProfileId,
+            'status' => 'active',
+            'payment_proof_path' => $paymentProofPath,
         ]);
     }
 

@@ -9,6 +9,28 @@ use Illuminate\Validation\Rule;
 
 class StoreTournamentRequest extends FormRequest
 {
+    private const SWISS_RANKING_RULES = [
+        'match_wins',
+        'standings_points',
+        'game_set_wins',
+        'game_set_win_percentage',
+        'game_set_difference',
+        'wins_vs_tied_participants',
+        'median_buchholz',
+    ];
+
+    private const ROUND_ROBIN_RANKING_RULES = [
+        'match_wins',
+        'standings_points',
+        'game_set_wins',
+        'game_set_win_percentage',
+        'game_set_difference',
+        'wins_vs_tied_participants',
+        'points_scored',
+        'game_wins',
+        'points',
+    ];
+
     public function authorize(): bool
     {
         return true;
@@ -68,12 +90,24 @@ class StoreTournamentRequest extends FormRequest
             'swiss_points_game_win' => ['nullable', 'numeric', 'min:0'],
             'swiss_points_game_tie' => ['nullable', 'numeric', 'min:0'],
             'swiss_points_bye' => ['nullable', 'numeric', 'min:0'],
+            'swiss_ranking_mode' => ['nullable', 'string', Rule::in(self::SWISS_RANKING_RULES)],
+            'swiss_tie_break_1' => ['nullable', 'string', Rule::in(self::SWISS_RANKING_RULES)],
+            'swiss_tie_break_2' => ['nullable', 'string', Rule::in(self::SWISS_RANKING_RULES)],
+            'swiss_tie_break_3' => ['nullable', 'string', Rule::in(self::SWISS_RANKING_RULES)],
             'round_robin_rounds_per_opponent' => ['nullable', 'integer', 'in:1,2,3'],
+            'round_robin_points_match_win' => ['nullable', 'numeric', 'min:0'],
+            'round_robin_points_match_tie' => ['nullable', 'numeric', 'min:0'],
+            'round_robin_points_game_win' => ['nullable', 'numeric', 'min:0'],
+            'round_robin_points_game_tie' => ['nullable', 'numeric', 'min:0'],
+            'round_robin_points_bye' => ['nullable', 'numeric', 'min:0'],
             'round_robin_ranking_mode' => [
                 'nullable',
                 'string',
-                Rule::in(['match_wins', 'points_scored', 'game_wins']),
+                Rule::in(self::ROUND_ROBIN_RANKING_RULES),
             ],
+            'round_robin_tie_break_1' => ['nullable', 'string', Rule::in(self::ROUND_ROBIN_RANKING_RULES)],
+            'round_robin_tie_break_2' => ['nullable', 'string', Rule::in(self::ROUND_ROBIN_RANKING_RULES)],
+            'round_robin_tie_break_3' => ['nullable', 'string', Rule::in(self::ROUND_ROBIN_RANKING_RULES)],
             'double_elim_split_participants' => ['nullable', 'boolean'],
             'double_elim_grand_finals_mode' => [
                 'nullable',

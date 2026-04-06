@@ -8,6 +8,7 @@ use App\Models\TournamentCategory;
 use App\Models\TournamentDoubleStageSetting;
 use App\Models\TournamentFormat;
 use App\Models\TournamentPlayer;
+use App\Models\TournamentRoundRobinSetting;
 use App\Models\TournamentRegistration;
 use App\Models\TournamentSwissSetting;
 use App\Models\TournamentType;
@@ -383,6 +384,10 @@ class TournamentApiTest extends TestCase
             'swiss_points_game_win' => 0,
             'swiss_points_game_tie' => 0,
             'swiss_points_bye' => 3,
+            'swiss_ranking_mode' => 'match_wins',
+            'swiss_tie_break_1' => 'game_set_difference',
+            'swiss_tie_break_2' => 'game_set_wins',
+            'swiss_tie_break_3' => 'median_buchholz',
         ]);
 
         $response->assertCreated();
@@ -402,10 +407,60 @@ class TournamentApiTest extends TestCase
             'points_game_win' => '0.00',
             'points_game_tie' => '0.00',
             'points_bye' => '3.00',
+            'ranking_mode' => 'match_wins',
+            'tie_break_1' => 'game_set_difference',
+            'tie_break_2' => 'game_set_wins',
+            'tie_break_3' => 'median_buchholz',
         ]);
 
         $this->assertNotNull(TournamentDoubleStageSetting::query()->where('tournament_id', $tournamentId)->first());
         $this->assertNotNull(TournamentSwissSetting::query()->where('tournament_id', $tournamentId)->first());
+    }
+
+    public function test_single_stage_round_robin_create_persists_scoring_and_tie_break_settings(): void
+    {
+        $organizer = $this->createActiveOrganizer();
+        Sanctum::actingAs($organizer);
+
+        TournamentType::query()->create(['name' => 'single_stage']);
+        TournamentFormat::query()->create(['name' => 'round_robin']);
+
+        $response = $this->postJson('/api/v1/tournaments', [
+            'title' => 'Round Robin Tie Break Cup',
+            'type_name' => 'single_stage',
+            'format_name' => 'round_robin',
+            'round_robin_rounds_per_opponent' => 2,
+            'round_robin_ranking_mode' => 'standings_points',
+            'round_robin_points_match_win' => 2,
+            'round_robin_points_match_tie' => 1,
+            'round_robin_points_game_win' => 0.5,
+            'round_robin_points_game_tie' => 0.25,
+            'round_robin_points_bye' => 2,
+            'round_robin_tie_break_1' => 'game_set_difference',
+            'round_robin_tie_break_2' => 'wins_vs_tied_participants',
+            'round_robin_tie_break_3' => 'game_set_wins',
+        ]);
+
+        $response->assertCreated();
+        $tournamentId = (int) $response->json('data.id');
+
+        $this->assertDatabaseHas('tournament_round_robin_settings', [
+            'tournament_id' => $tournamentId,
+            'rounds_per_opponent' => 2,
+            'ranking_mode' => 'standings_points',
+            'points_match_win' => '2.00',
+            'points_match_tie' => '1.00',
+            'points_game_win' => '0.50',
+            'points_game_tie' => '0.25',
+            'points_bye' => '2.00',
+            'tie_break_1' => 'game_set_difference',
+            'tie_break_2' => 'wins_vs_tied_participants',
+            'tie_break_3' => 'game_set_wins',
+        ]);
+
+        $this->assertNotNull(
+            TournamentRoundRobinSetting::query()->where('tournament_id', $tournamentId)->first()
+        );
     }
 
     public function test_organizer_cannot_create_tournament_with_past_start_date(): void

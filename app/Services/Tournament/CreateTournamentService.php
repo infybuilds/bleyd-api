@@ -17,14 +17,42 @@ use Illuminate\Support\Facades\DB;
 
 class CreateTournamentService
 {
+    private const DEFAULT_SWISS_RANKING_MODE = 'standings_points';
+
+    private const DEFAULT_SWISS_TIE_BREAKS = [
+        'game_set_wins',
+        'game_set_difference',
+        'median_buchholz',
+    ];
+
+    private const DEFAULT_ROUND_ROBIN_RANKING_MODE = 'match_wins';
+
+    private const DEFAULT_ROUND_ROBIN_TIE_BREAKS = [
+        'wins_vs_tied_participants',
+        'game_set_wins',
+        'standings_points',
+    ];
+
     private const FORMAT_SETTING_PAYLOAD_KEYS = [
         'swiss_points_match_win',
         'swiss_points_match_tie',
         'swiss_points_game_win',
         'swiss_points_game_tie',
         'swiss_points_bye',
+        'swiss_ranking_mode',
+        'swiss_tie_break_1',
+        'swiss_tie_break_2',
+        'swiss_tie_break_3',
         'round_robin_rounds_per_opponent',
+        'round_robin_points_match_win',
+        'round_robin_points_match_tie',
+        'round_robin_points_game_win',
+        'round_robin_points_game_tie',
+        'round_robin_points_bye',
         'round_robin_ranking_mode',
+        'round_robin_tie_break_1',
+        'round_robin_tie_break_2',
+        'round_robin_tie_break_3',
         'double_elim_split_participants',
         'double_elim_grand_finals_mode',
         'double_stage_group_size',
@@ -117,6 +145,19 @@ class CreateTournamentService
             || ($isDoubleStage && $groupStageFormatName === 'round_robin');
 
         if ($requiresSwissSettings) {
+            $swissRankingMode = $this->normalizeSwissRankingMode(
+                $settingPayload['swiss_ranking_mode'] ?? null
+            );
+            $swissTieBreaks = $this->resolveTieBreakChain(
+                [
+                    $settingPayload['swiss_tie_break_1'] ?? null,
+                    $settingPayload['swiss_tie_break_2'] ?? null,
+                    $settingPayload['swiss_tie_break_3'] ?? null,
+                ],
+                self::DEFAULT_SWISS_TIE_BREAKS,
+                fn (?string $value): ?string => $this->normalizeSwissTieBreakRule($value)
+            );
+
             TournamentSwissSetting::query()->updateOrCreate(
                 ['tournament_id' => (int) $tournament->id],
                 [
@@ -125,16 +166,41 @@ class CreateTournamentService
                     'points_game_win' => $settingPayload['swiss_points_game_win'] ?? 0.0,
                     'points_game_tie' => $settingPayload['swiss_points_game_tie'] ?? 0.0,
                     'points_bye' => $settingPayload['swiss_points_bye'] ?? 1.0,
+                    'ranking_mode' => $swissRankingMode,
+                    'tie_break_1' => $swissTieBreaks[0],
+                    'tie_break_2' => $swissTieBreaks[1],
+                    'tie_break_3' => $swissTieBreaks[2],
                 ]
             );
         }
 
         if ($requiresRoundRobinSettings) {
+            $roundRobinRankingMode = $this->normalizeRoundRobinRankingMode(
+                $settingPayload['round_robin_ranking_mode'] ?? null
+            );
+            $roundRobinTieBreaks = $this->resolveTieBreakChain(
+                [
+                    $settingPayload['round_robin_tie_break_1'] ?? null,
+                    $settingPayload['round_robin_tie_break_2'] ?? null,
+                    $settingPayload['round_robin_tie_break_3'] ?? null,
+                ],
+                self::DEFAULT_ROUND_ROBIN_TIE_BREAKS,
+                fn (?string $value): ?string => $this->normalizeRoundRobinTieBreakRule($value)
+            );
+
             TournamentRoundRobinSetting::query()->updateOrCreate(
                 ['tournament_id' => (int) $tournament->id],
                 [
                     'rounds_per_opponent' => (int) ($settingPayload['round_robin_rounds_per_opponent'] ?? 1),
-                    'ranking_mode' => $settingPayload['round_robin_ranking_mode'] ?? 'match_wins',
+                    'ranking_mode' => $roundRobinRankingMode,
+                    'points_match_win' => $settingPayload['round_robin_points_match_win'] ?? 1.0,
+                    'points_match_tie' => $settingPayload['round_robin_points_match_tie'] ?? 0.5,
+                    'points_game_win' => $settingPayload['round_robin_points_game_win'] ?? 0.0,
+                    'points_game_tie' => $settingPayload['round_robin_points_game_tie'] ?? 0.0,
+                    'points_bye' => $settingPayload['round_robin_points_bye'] ?? 1.0,
+                    'tie_break_1' => $roundRobinTieBreaks[0],
+                    'tie_break_2' => $roundRobinTieBreaks[1],
+                    'tie_break_3' => $roundRobinTieBreaks[2],
                 ]
             );
         }
@@ -194,5 +260,78 @@ class CreateTournamentService
         }
 
         return $normalized;
+    }
+
+    private function normalizeSwissRankingMode(mixed $value): string
+    {
+        return $this->normalizeSwissTieBreakRule($value) ?? self::DEFAULT_SWISS_RANKING_MODE;
+    }
+
+    private function normalizeSwissTieBreakRule(mixed $value): ?string
+    {
+        $normalized = $this->normalizeDictionaryName($value);
+        $allowed = [
+            'match_wins',
+            'standings_points',
+            'game_set_wins',
+            'game_set_win_percentage',
+            'game_set_difference',
+            'wins_vs_tied_participants',
+            'median_buchholz',
+        ];
+
+        return in_array($normalized, $allowed, true) ? $normalized : null;
+    }
+
+    private function normalizeRoundRobinRankingMode(mixed $value): string
+    {
+        return $this->normalizeRoundRobinTieBreakRule($value) ?? self::DEFAULT_ROUND_ROBIN_RANKING_MODE;
+    }
+
+    private function normalizeRoundRobinTieBreakRule(mixed $value): ?string
+    {
+        $normalized = $this->normalizeDictionaryName($value);
+
+        return match ($normalized) {
+            'points_scored', 'game_wins' => 'game_set_wins',
+            'points' => 'standings_points',
+            'match_wins',
+            'standings_points',
+            'game_set_wins',
+            'game_set_win_percentage',
+            'game_set_difference',
+            'wins_vs_tied_participants' => $normalized,
+            default => null,
+        };
+    }
+
+    /**
+     * @param  array<int, mixed>  $submittedValues
+     * @param  array<int, string>  $defaults
+     * @param  callable(?string): ?string  $normalizer
+     * @return array<int, string>
+     */
+    private function resolveTieBreakChain(array $submittedValues, array $defaults, callable $normalizer): array
+    {
+        $resolved = [];
+
+        foreach ($submittedValues as $value) {
+            $normalized = $normalizer(is_string($value) ? $value : null);
+            if ($normalized === null || in_array($normalized, $resolved, true)) {
+                continue;
+            }
+
+            $resolved[] = $normalized;
+        }
+
+        foreach ($defaults as $value) {
+            if (in_array($value, $resolved, true)) {
+                continue;
+            }
+
+            $resolved[] = $value;
+        }
+
+        return array_slice($resolved, 0, 3);
     }
 }

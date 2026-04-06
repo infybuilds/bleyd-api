@@ -57,6 +57,46 @@ class TournamentPlayerRegistrationParityTest extends TestCase
         ]);
     }
 
+    public function test_child_profile_self_join_stays_pending_when_check_in_is_required(): void
+    {
+        $organizer = User::factory()->create();
+        $parent = User::factory()->create();
+        $childProfile = ChildProfile::factory()->create([
+            'parent_user_id' => $parent->id,
+        ]);
+        $childPlayerProfileId = $this->ensureChildProfileId($childProfile);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Child Check-In Join Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => true,
+            'check_in_admin_only' => false,
+        ]);
+
+        Sanctum::actingAs($parent);
+
+        $response = $this->withHeader('X-Active-Player-Profile', (string) $childPlayerProfileId)
+            ->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.tournament_id', $tournament->id)
+            ->assertJsonPath('data.user_id', $childPlayerProfileId)
+            ->assertJsonPath('data.status', 'pending');
+
+        $this->assertDatabaseHas('tournament_players', [
+            'tournament_id' => $tournament->id,
+            'user_id' => $parent->id,
+            'player_profile_id' => $childPlayerProfileId,
+            'status' => 'pending',
+        ]);
+    }
+
     public function test_organizer_owner_can_self_join_their_own_open_tournament(): void
     {
         $organizer = User::factory()->create();
@@ -72,6 +112,42 @@ class TournamentPlayerRegistrationParityTest extends TestCase
             'tournament_id' => $tournament->id,
             'registration_type' => 'open_signup',
             'require_check_in' => false,
+        ]);
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->withHeader('X-Active-Player-Profile', (string) $organizerProfileId)
+            ->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.tournament_id', $tournament->id)
+            ->assertJsonPath('data.user_id', $organizerProfileId)
+            ->assertJsonPath('data.status', 'active');
+
+        $this->assertDatabaseHas('tournament_players', [
+            'tournament_id' => $tournament->id,
+            'user_id' => $organizer->id,
+            'player_profile_id' => $organizerProfileId,
+            'status' => 'active',
+        ]);
+    }
+
+    public function test_organizer_owner_self_join_stays_pending_when_check_in_is_required(): void
+    {
+        $organizer = User::factory()->create();
+        $organizerProfileId = $this->ensureAccountProfileId($organizer);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Organizer Check-In Join Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => true,
+            'check_in_admin_only' => false,
         ]);
 
         Sanctum::actingAs($organizer);
@@ -219,14 +295,14 @@ class TournamentPlayerRegistrationParityTest extends TestCase
             ->assertJsonPath('data.id', $legacyPlayer->id)
             ->assertJsonPath('data.tournament_id', $tournament->id)
             ->assertJsonPath('data.user_id', $organizerProfileId)
-            ->assertJsonPath('data.status', 'pending');
+            ->assertJsonPath('data.status', 'active');
 
         $this->assertDatabaseHas('tournament_players', [
             'id' => $legacyPlayer->id,
             'tournament_id' => $tournament->id,
             'user_id' => $organizer->id,
             'player_profile_id' => $organizerProfileId,
-            'status' => 'pending',
+            'status' => 'active',
         ]);
 
         $this->assertSame(1, TournamentPlayer::query()->where('tournament_id', $tournament->id)->count());

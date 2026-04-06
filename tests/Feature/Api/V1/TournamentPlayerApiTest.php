@@ -124,7 +124,7 @@ class TournamentPlayerApiTest extends TestCase
         ]);
     }
 
-    public function test_authenticated_user_can_join_tournament_as_active_player_when_self_check_in_is_enabled(): void
+    public function test_authenticated_user_can_join_tournament_as_pending_player_when_check_in_is_required_even_if_self_check_in_is_enabled(): void
     {
         $organizer = User::factory()->create();
         $joiner = User::factory()->create();
@@ -149,13 +149,13 @@ class TournamentPlayerApiTest extends TestCase
         $response->assertCreated()
             ->assertJsonPath('data.tournament_id', $tournament->id)
             ->assertJsonPath('data.user_id', $joiner->id)
-            ->assertJsonPath('data.status', 'active')
+            ->assertJsonPath('data.status', 'pending')
             ->assertJsonPath('data.checked_in_at', null);
 
         $this->assertDatabaseHas('tournament_players', [
             'tournament_id' => $tournament->id,
             'user_id' => $joiner->id,
-            'status' => 'active',
+            'status' => 'pending',
             'checked_in_at' => null,
         ]);
     }

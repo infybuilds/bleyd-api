@@ -857,6 +857,44 @@ class TournamentApiTest extends TestCase
             ->assertJsonPath('data.viewer_waiting_for_admin_check_in', false);
     }
 
+    public function test_authenticated_pending_viewer_receives_self_check_in_context_flags(): void
+    {
+        $organizer = User::factory()->create();
+        $viewer = User::factory()->create();
+        $viewerProfileId = $this->ensureAccountProfileId($viewer);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Viewer Self Check-In Context Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => true,
+            'check_in_admin_only' => false,
+            'check_in_duration' => 60,
+        ]);
+
+        $player = TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $viewer->id,
+            'player_profile_id' => $viewerProfileId,
+            'status' => 'pending',
+        ]);
+
+        Sanctum::actingAs($viewer);
+
+        $this->getJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertOk()
+            ->assertJsonPath('data.viewer_can_open', false)
+            ->assertJsonPath('data.viewer_requires_check_in', true)
+            ->assertJsonPath('data.viewer_waiting_for_admin_check_in', false)
+            ->assertJsonPath('data.viewer_player.id', $player->id)
+            ->assertJsonPath('data.viewer_player.status', 'pending');
+    }
+
     public function test_authenticated_viewer_can_list_public_tournaments_without_active_profile_abort(): void
     {
         $organizer = User::factory()->create();

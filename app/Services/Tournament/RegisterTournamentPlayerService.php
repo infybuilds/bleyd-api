@@ -48,6 +48,12 @@ class RegisterTournamentPlayerService
         $targetOwner = $targetProfile->owner()->first();
         abort_if(! $targetOwner instanceof User, Response::HTTP_UNPROCESSABLE_ENTITY, 'Selected player profile has no owning account.');
         $this->ensureUserCanJoinTournaments($targetOwner);
+        $isSelfJoin = $this->isSelfJoinRegistration(
+            actor: $actor,
+            activeProfile: $activeProfile,
+            targetOwner: $targetOwner,
+            targetProfileId: $targetProfileId,
+        );
 
         $paymentProofPath = $this->resolvePaymentProofPath(
             tournament: $tournament,
@@ -77,10 +83,11 @@ class RegisterTournamentPlayerService
             unset($payload['status'], $payload['check_in']);
 
             $this->ensurePaymentProofProvided($registration, $paymentProofPath);
+            $payload['status'] = $this->resolveSelfJoinStatus($registration);
+        } elseif ($isSelfJoin) {
+            unset($payload['status'], $payload['check_in']);
 
-            $requiresCheckIn = (bool) ($registration?->require_check_in ?? false);
-            $checkInAdminOnly = (bool) ($registration?->check_in_admin_only ?? false);
-            $payload['status'] = $requiresCheckIn && $checkInAdminOnly ? 'pending' : 'active';
+            $payload['status'] = $this->resolveSelfJoinStatus($registration);
         } else {
             $payload['status'] = $payload['status'] ?? 'pending';
         }
@@ -155,11 +162,14 @@ class RegisterTournamentPlayerService
         }
 
         if (
-            (! is_string($legacyPlayer->status) || trim($legacyPlayer->status) === '')
+            $legacyPlayer->checked_in_at === null
             && isset($payload['status'])
             && is_string($payload['status'])
         ) {
-            $legacyPlayer->status = $payload['status'];
+            $normalizedStatus = trim($payload['status']);
+            if ($normalizedStatus !== '') {
+                $legacyPlayer->status = $normalizedStatus;
+            }
         }
 
         if (isset($payload['checked_in_at'])) {
@@ -233,6 +243,21 @@ class RegisterTournamentPlayerService
         throw ValidationException::withMessages([
             'payment_proof_file' => ['Payment proof is required for paid tournaments.'],
         ]);
+    }
+
+    private function isSelfJoinRegistration(
+        User $actor,
+        PlayerProfile $activeProfile,
+        User $targetOwner,
+        int $targetProfileId,
+    ): bool {
+        return (int) $targetOwner->id === (int) $actor->id
+            && $targetProfileId === (int) $activeProfile->id;
+    }
+
+    private function resolveSelfJoinStatus(?TournamentRegistration $registration): string
+    {
+        return (bool) ($registration?->require_check_in ?? false) ? 'pending' : 'active';
     }
 
     private function resolvePaymentProofPath(

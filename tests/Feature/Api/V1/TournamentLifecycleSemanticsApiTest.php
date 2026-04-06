@@ -43,6 +43,40 @@ test('registration remains open after the scheduled start until the tournament i
     ]);
 });
 
+test('registration stays pending after the scheduled start when check in is required', function () {
+    $organizer = User::factory()->create();
+    $joiner = User::factory()->create();
+    $joinerProfileId = lifecycleAccountProfileId($joiner);
+
+    $tournament = Tournament::query()->create([
+        'organizer_user_id' => $organizer->id,
+        'title' => 'Late Start Pending Registration Cup',
+        'status' => 'registration_open',
+        'starts_at' => now()->subHour(),
+    ]);
+
+    TournamentRegistration::query()->create([
+        'tournament_id' => $tournament->id,
+        'registration_type' => 'open_signup',
+        'require_check_in' => true,
+        'check_in_admin_only' => false,
+    ]);
+
+    Sanctum::actingAs($joiner);
+
+    $this->withHeader('X-Active-Player-Profile', (string) $joinerProfileId)
+        ->postJson("/api/v1/tournaments/{$tournament->id}/players", [])
+        ->assertCreated()
+        ->assertJsonPath('data.user_id', $joinerProfileId)
+        ->assertJsonPath('data.status', 'pending');
+
+    $this->assertDatabaseHas('tournament_players', [
+        'tournament_id' => $tournament->id,
+        'player_profile_id' => $joinerProfileId,
+        'status' => 'pending',
+    ]);
+});
+
 test('players can still self withdraw after the scheduled start while the tournament is not ongoing', function () {
     $organizer = User::factory()->create();
     $playerUser = User::factory()->create();

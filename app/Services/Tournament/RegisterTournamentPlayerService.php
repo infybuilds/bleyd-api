@@ -93,12 +93,86 @@ class RegisterTournamentPlayerService
             }
         }
 
+        $legacyProfilelessPlayer = $this->findLegacyProfilelessAccountEntry(
+            tournament: $tournament,
+            targetOwner: $targetOwner,
+            targetProfile: $targetProfile,
+        );
+
         unset($payload['check_in']);
 
-        $player = TournamentPlayer::query()->create($payload);
+        $player = $legacyProfilelessPlayer instanceof TournamentPlayer
+            ? $this->reconcileLegacyProfilelessAccountEntry(
+                legacyPlayer: $legacyProfilelessPlayer,
+                payload: $payload,
+            )
+            : TournamentPlayer::query()->create($payload);
         $player->load(['playerProfile', 'category', 'checkedInByUser']);
 
         return $player;
+    }
+
+    private function findLegacyProfilelessAccountEntry(
+        Tournament $tournament,
+        User $targetOwner,
+        PlayerProfile $targetProfile,
+    ): ?TournamentPlayer {
+        if ((int) ($targetProfile->user_id ?? 0) !== (int) $targetOwner->id) {
+            return null;
+        }
+
+        if ($targetProfile->child_profile_id !== null) {
+            return null;
+        }
+
+        return TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('user_id', $targetOwner->id)
+            ->whereNull('player_profile_id')
+            ->first();
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function reconcileLegacyProfilelessAccountEntry(
+        TournamentPlayer $legacyPlayer,
+        array $payload,
+    ): TournamentPlayer {
+        $legacyPlayer->player_profile_id = (int) $payload['player_profile_id'];
+
+        if ($legacyPlayer->category_id === null && isset($payload['category_id'])) {
+            $legacyPlayer->category_id = is_numeric($payload['category_id']) ? (int) $payload['category_id'] : null;
+        }
+
+        if (
+            $legacyPlayer->payment_proof_path === null
+            && isset($payload['payment_proof_path'])
+            && is_string($payload['payment_proof_path'])
+        ) {
+            $normalizedPaymentProofPath = trim($payload['payment_proof_path']);
+            $legacyPlayer->payment_proof_path = $normalizedPaymentProofPath !== '' ? $normalizedPaymentProofPath : null;
+        }
+
+        if (
+            (! is_string($legacyPlayer->status) || trim($legacyPlayer->status) === '')
+            && isset($payload['status'])
+            && is_string($payload['status'])
+        ) {
+            $legacyPlayer->status = $payload['status'];
+        }
+
+        if (isset($payload['checked_in_at'])) {
+            $legacyPlayer->checked_in_at = $payload['checked_in_at'];
+        }
+
+        if (isset($payload['checked_in_by']) && is_numeric($payload['checked_in_by'])) {
+            $legacyPlayer->checked_in_by = (int) $payload['checked_in_by'];
+        }
+
+        $legacyPlayer->save();
+
+        return $legacyPlayer;
     }
 
     private function ensureUserCanJoinTournaments(User $user): void

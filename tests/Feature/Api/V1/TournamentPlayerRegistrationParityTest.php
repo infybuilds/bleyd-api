@@ -92,6 +92,146 @@ class TournamentPlayerRegistrationParityTest extends TestCase
         ]);
     }
 
+    public function test_parent_account_and_child_profile_can_both_join_same_tournament(): void
+    {
+        $organizer = User::factory()->create();
+        $parent = User::factory()->create();
+        $accountProfileId = $this->ensureAccountProfileId($parent);
+        $childProfile = ChildProfile::factory()->create([
+            'parent_user_id' => $parent->id,
+        ]);
+        $childPlayerProfileId = $this->ensureChildProfileId($childProfile);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Family Join Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => false,
+        ]);
+
+        TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $parent->id,
+            'player_profile_id' => $accountProfileId,
+            'status' => 'active',
+        ]);
+
+        Sanctum::actingAs($parent);
+
+        $response = $this->withHeader('X-Active-Player-Profile', (string) $childPlayerProfileId)
+            ->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.tournament_id', $tournament->id)
+            ->assertJsonPath('data.user_id', $childPlayerProfileId)
+            ->assertJsonPath('data.status', 'active');
+
+        $this->assertDatabaseHas('tournament_players', [
+            'tournament_id' => $tournament->id,
+            'user_id' => $parent->id,
+            'player_profile_id' => $childPlayerProfileId,
+            'status' => 'active',
+        ]);
+    }
+
+    public function test_legacy_profileless_account_row_is_reconciled_on_self_join(): void
+    {
+        $organizer = User::factory()->create();
+        $joiner = User::factory()->create();
+        $joinerProfileId = $this->ensureAccountProfileId($joiner);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Legacy Account Join Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => false,
+        ]);
+
+        $legacyPlayer = TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $joiner->id,
+            'player_profile_id' => null,
+            'status' => 'active',
+        ]);
+
+        Sanctum::actingAs($joiner);
+
+        $response = $this->withHeader('X-Active-Player-Profile', (string) $joinerProfileId)
+            ->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.id', $legacyPlayer->id)
+            ->assertJsonPath('data.tournament_id', $tournament->id)
+            ->assertJsonPath('data.user_id', $joinerProfileId)
+            ->assertJsonPath('data.status', 'active');
+
+        $this->assertDatabaseHas('tournament_players', [
+            'id' => $legacyPlayer->id,
+            'tournament_id' => $tournament->id,
+            'user_id' => $joiner->id,
+            'player_profile_id' => $joinerProfileId,
+            'status' => 'active',
+        ]);
+
+        $this->assertSame(1, TournamentPlayer::query()->where('tournament_id', $tournament->id)->count());
+    }
+
+    public function test_organizer_owner_reconciles_legacy_profileless_row_on_self_join(): void
+    {
+        $organizer = User::factory()->create();
+        $organizerProfileId = $this->ensureAccountProfileId($organizer);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Legacy Organizer Join Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => false,
+        ]);
+
+        $legacyPlayer = TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $organizer->id,
+            'player_profile_id' => null,
+            'status' => 'pending',
+        ]);
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->withHeader('X-Active-Player-Profile', (string) $organizerProfileId)
+            ->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.id', $legacyPlayer->id)
+            ->assertJsonPath('data.tournament_id', $tournament->id)
+            ->assertJsonPath('data.user_id', $organizerProfileId)
+            ->assertJsonPath('data.status', 'pending');
+
+        $this->assertDatabaseHas('tournament_players', [
+            'id' => $legacyPlayer->id,
+            'tournament_id' => $tournament->id,
+            'user_id' => $organizer->id,
+            'player_profile_id' => $organizerProfileId,
+            'status' => 'pending',
+        ]);
+
+        $this->assertSame(1, TournamentPlayer::query()->where('tournament_id', $tournament->id)->count());
+    }
+
     public function test_self_join_is_blocked_for_manual_registration_tournaments(): void
     {
         $organizer = User::factory()->create();

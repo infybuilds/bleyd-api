@@ -10,9 +10,43 @@ use App\Models\RankingScore;
 use App\Models\RankingType;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class BattleFinalizationService
 {
+    public function finalizeReportedAdmission(Battle $battle, int $reporterUserId, int $reportedUserId): Battle
+    {
+        return DB::transaction(function () use ($battle, $reporterUserId, $reportedUserId): Battle {
+            /** @var Battle $lockedBattle */
+            $lockedBattle = Battle::query()
+                ->whereKey($battle->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($lockedBattle->status === 'game_over') {
+                return $lockedBattle;
+            }
+
+            [$winnerProfileId, $loserProfileId, $winnerUserId, $loserUserId] = $this->resolveAdmissionOutcome(
+                $lockedBattle,
+                $reporterUserId,
+                $reportedUserId
+            );
+
+            $lockedBattle->winner_profile_id = $winnerProfileId;
+            $lockedBattle->loser_profile_id = $loserProfileId;
+            $lockedBattle->winner_user_id = $winnerUserId;
+            $lockedBattle->loser_user_id = $loserUserId;
+            $lockedBattle->winner_validated = true;
+            $lockedBattle->challenger_validated = true;
+            $lockedBattle->result_conflict_count = 0;
+            $lockedBattle->status = 'finalizing';
+            $lockedBattle->save();
+
+            return $this->finalize($lockedBattle);
+        });
+    }
+
     public function finalize(Battle $battle): Battle
     {
         return DB::transaction(function () use ($battle): Battle {
@@ -89,6 +123,44 @@ class BattleFinalizationService
 
             return $lockedBattle;
         });
+    }
+
+    /**
+     * @return array{int, int, int, int}
+     */
+    private function resolveAdmissionOutcome(Battle $battle, int $reporterUserId, int $reportedUserId): array
+    {
+        if (
+            (int) $battle->user_id === $reporterUserId
+            && (int) $battle->challenger_id === $reportedUserId
+            && $battle->player_profile_id
+            && $battle->challenger_profile_id
+        ) {
+            return [
+                (int) $battle->player_profile_id,
+                (int) $battle->challenger_profile_id,
+                (int) $battle->user_id,
+                (int) $battle->challenger_id,
+            ];
+        }
+
+        if (
+            (int) $battle->challenger_id === $reporterUserId
+            && (int) $battle->user_id === $reportedUserId
+            && $battle->challenger_profile_id
+            && $battle->player_profile_id
+        ) {
+            return [
+                (int) $battle->challenger_profile_id,
+                (int) $battle->player_profile_id,
+                (int) $battle->challenger_id,
+                (int) $battle->user_id,
+            ];
+        }
+
+        throw ValidationException::withMessages([
+            'report' => ['Unable to resolve duel concession participants from this report.'],
+        ]);
     }
 
     private function winnerPointsDelta(int $currentStreak): float

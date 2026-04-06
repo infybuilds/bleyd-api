@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Api\V1;
 
+use App\Models\ChildProfile;
 use App\Models\Tournament;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentRegistration;
@@ -16,6 +17,80 @@ use Tests\TestCase;
 class TournamentPlayerRegistrationParityTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_child_profile_can_self_join_open_tournament_using_active_profile_header(): void
+    {
+        $organizer = User::factory()->create();
+        $parent = User::factory()->create();
+        $childProfile = ChildProfile::factory()->create([
+            'parent_user_id' => $parent->id,
+        ]);
+        $childPlayerProfileId = $this->ensureChildProfileId($childProfile);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Child Join Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => false,
+        ]);
+
+        Sanctum::actingAs($parent);
+
+        $response = $this->withHeader('X-Active-Player-Profile', (string) $childPlayerProfileId)
+            ->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.tournament_id', $tournament->id)
+            ->assertJsonPath('data.user_id', $childPlayerProfileId)
+            ->assertJsonPath('data.status', 'active');
+
+        $this->assertDatabaseHas('tournament_players', [
+            'tournament_id' => $tournament->id,
+            'user_id' => $parent->id,
+            'player_profile_id' => $childPlayerProfileId,
+            'status' => 'active',
+        ]);
+    }
+
+    public function test_organizer_owner_can_self_join_their_own_open_tournament(): void
+    {
+        $organizer = User::factory()->create();
+        $organizerProfileId = $this->ensureAccountProfileId($organizer);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Organizer Join Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'require_check_in' => false,
+        ]);
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->withHeader('X-Active-Player-Profile', (string) $organizerProfileId)
+            ->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.tournament_id', $tournament->id)
+            ->assertJsonPath('data.user_id', $organizerProfileId)
+            ->assertJsonPath('data.status', 'pending');
+
+        $this->assertDatabaseHas('tournament_players', [
+            'tournament_id' => $tournament->id,
+            'user_id' => $organizer->id,
+            'player_profile_id' => $organizerProfileId,
+            'status' => 'pending',
+        ]);
+    }
 
     public function test_self_join_is_blocked_for_manual_registration_tournaments(): void
     {
@@ -210,6 +285,13 @@ class TournamentPlayerRegistrationParityTest extends TestCase
     {
         return (int) app(PlayerProfileSyncService::class)
             ->ensureAccountProfileFor($user)
+            ->id;
+    }
+
+    private function ensureChildProfileId(ChildProfile $childProfile): int
+    {
+        return (int) app(PlayerProfileSyncService::class)
+            ->syncChildProfile($childProfile)
             ->id;
     }
 }

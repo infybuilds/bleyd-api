@@ -14,6 +14,7 @@ use App\Http\Resources\Api\V1\IncidentReportCommentResource;
 use App\Http\Resources\Api\V1\IncidentReportResource;
 use App\Models\IncidentReport;
 use App\Models\IncidentReportComment;
+use App\Services\Incident\AdmitIncidentReportService;
 use App\Services\Incident\IncidentReportResolutionService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -23,7 +24,8 @@ use Illuminate\Validation\ValidationException;
 class IncidentReportController extends Controller
 {
     public function __construct(
-        private readonly IncidentReportResolutionService $resolutionService
+        private readonly IncidentReportResolutionService $resolutionService,
+        private readonly AdmitIncidentReportService $admitService
     )
     {
     }
@@ -162,33 +164,10 @@ class IncidentReportController extends Controller
 
         abort_if((int) ($report->reported_user_id ?? 0) !== (int) $user->id, Response::HTTP_FORBIDDEN);
 
-        if (! in_array($report->status, ['open', 'under_review'], true)) {
-            throw ValidationException::withMessages([
-                'status' => ['Only open or under-review reports can be admitted.'],
-            ]);
-        }
-
-        $admitMessage = trim((string) $request->validated('message', ''));
-
-        // Create the player's concede comment first so it appears before the
-        // internal resolution comment that resolve() appends.
-        IncidentReportComment::query()->create([
-            'report_id' => (int) $report->id,
-            'author_user_id' => (int) $user->id,
-            'comment' => $admitMessage !== ''
-                ? $admitMessage
-                : 'I admit this report and accept moderator review.',
-            'is_internal' => false,
-        ]);
-
-        // Close the report immediately so the reported duel dispute no longer
-        // remains open while moderation resolution is recorded.
-        $resolvedReport = $this->resolutionService->resolve(
+        $resolvedReport = $this->admitService->admit(
             $report,
             $user,
-            'closed',
-            'Player conceded: ' . ($admitMessage !== '' ? $admitMessage : 'I admit this report and accept moderator review.'),
-            null // no penalty on self-concede
+            (string) $request->validated('message', '')
         );
 
         IncidentReportResponseSubmitted::dispatch(

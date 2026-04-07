@@ -100,6 +100,27 @@ class TournamentResource extends JsonResource
                     'maximum_total_rounds' => $swissConfig['maximum_total_rounds'],
                 ]
             ),
+            'double_stage_settings' => $this->when(
+                $this->shouldExposeDoubleStageSettings(),
+                function (): ?array {
+                    if (! $this->doubleStageSettings) {
+                        return null;
+                    }
+
+                    $groupStageFormat = $this->doubleStageSettings->relationLoaded('groupStageFormat')
+                        ? $this->doubleStageSettings->groupStageFormat
+                        : null;
+
+                    return [
+                        'group_stage_format' => $groupStageFormat
+                            ? [
+                                'id' => $groupStageFormat->id,
+                                'name' => $groupStageFormat->name,
+                            ]
+                            : null,
+                    ];
+                }
+            ),
             'viewer_can_open' => $viewerCanOpen,
             'viewer_requires_check_in' => $viewerRequiresCheckIn,
             'viewer_waiting_for_admin_check_in' => $viewerWaitingForAdminCheckIn,
@@ -187,6 +208,25 @@ class TournamentResource extends JsonResource
             $formatName = is_string($this->format?->name) ? strtolower(trim($this->format->name)) : null;
 
             return $formatName === 'swiss';
+        }
+
+        return false;
+    }
+
+    private function shouldExposeDoubleStageSettings(): bool
+    {
+        if (! $this->relationLoaded('doubleStageSettings')) {
+            return false;
+        }
+
+        if ($this->doubleStageSettings !== null) {
+            return true;
+        }
+
+        if ($this->relationLoaded('type')) {
+            $typeName = is_string($this->type?->name) ? strtolower(trim($this->type->name)) : null;
+
+            return $typeName === 'double_stage';
         }
 
         return false;

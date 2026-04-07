@@ -14,7 +14,7 @@ class EnsureAccountNotSuspended
 
         if ($user && $user->isSuspended()) {
             return response()->json([
-                'message' => 'Your account has been suspended. Please contact support.',
+                'message' => 'Your account is restricted. Please contact support.',
                 'suspended' => true,
             ], 403);
         }

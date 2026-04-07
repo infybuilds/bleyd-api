@@ -2,8 +2,8 @@
 
 namespace App\Services\Ranking;
 
-use App\Models\RankingBoard;
 use App\Models\PlayerProfile;
+use App\Models\RankingBoard;
 use App\Models\RankingScore;
 use Illuminate\Pagination\CursorPaginator;
 
@@ -33,12 +33,12 @@ class ListRankingBoardScoresService
             if ($qualifiedSortBy !== 'ranking_scores.points') {
                 $query->orderByDesc('ranking_scores.points');
             }
-                $query
-                    ->orderByDesc('ranking_scores.wins')
-                    ->orderBy('ranking_scores.losses')
-                    ->orderByDesc('ranking_scores.last_activity_at')
-                    ->orderBy('player_profiles.id')
-                    ->orderBy('ranking_scores.id');
+            $query
+                ->orderByDesc('ranking_scores.wins')
+                ->orderBy('ranking_scores.losses')
+                ->orderByDesc('ranking_scores.last_activity_at')
+                ->orderBy('player_profiles.id')
+                ->orderBy('ranking_scores.id');
         };
 
         $excludeStaffOwners = static function ($query): void {
@@ -63,7 +63,7 @@ class ListRankingBoardScoresService
                 fn ($query) => $query->whereIn('ranking_scores.id', $topScoreIds->all()),
                 fn ($query) => $query->whereRaw('1 = 0')
             )
-            ->with(['playerProfile.city', 'playerProfile.province'])
+            ->with(['playerProfile.city', 'playerProfile.province', 'playerProfile.owner'])
             ->tap($applyTiebreakers)
             ->cursorPaginate($perPage);
     }

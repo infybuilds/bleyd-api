@@ -10,7 +10,7 @@ class AdminRankingScoreService
     {
         $score->update(['points' => $points]);
         $this->recalculateBoardRanks($score->leaderboard_id);
-        $score->refresh()->load('user');
+        $score->refresh()->load(['playerProfile.city', 'playerProfile.province', 'playerProfile.owner']);
 
         return $score;
     }

@@ -15,8 +15,8 @@ class PublicBladerProfileController extends Controller
 
     public function show(PlayerProfile $playerProfile): PublicBladerProfileResource
     {
-        // Suspended users are not publicly visible — 404 to avoid leaking
-        // suspension status through a different response code.
+        // Restricted users are not publicly visible — 404 avoids leaking
+        // account restriction status through a different response code.
         if ($playerProfile->owner?->isSuspended()) {
             abort(404);
         }

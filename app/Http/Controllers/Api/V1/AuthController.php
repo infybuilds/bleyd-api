@@ -6,8 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\ForgotPasswordRequest;
 use App\Http\Requests\Api\V1\LoginRequest;
 use App\Http\Requests\Api\V1\RegisterRequest;
-use App\Http\Requests\Api\V1\ResetPasswordRequest;
 use App\Http\Requests\Api\V1\ResendVerificationRequest;
+use App\Http\Requests\Api\V1\ResetPasswordRequest;
 use App\Http\Requests\Api\V1\UpdateProfileRequest;
 use App\Http\Resources\Api\V1\AuthSessionResource;
 use App\Models\ChildProfile;
@@ -106,7 +106,7 @@ class AuthController extends Controller
 
         if ($user->isSuspended()) {
             return response()->json([
-                'message' => 'Your account has been suspended. Please contact support.',
+                'message' => 'Your account is restricted. Please contact support.',
                 'suspended' => true,
             ], 403);
         }
@@ -398,5 +398,4 @@ class AuthController extends Controller
             $childProfile->city_id = $resolvedLocation['city_id'];
         }
     }
-
 }

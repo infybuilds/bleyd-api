@@ -417,6 +417,34 @@ class TournamentApiTest extends TestCase
         $this->assertNotNull(TournamentSwissSetting::query()->where('tournament_id', $tournamentId)->first());
     }
 
+    public function test_double_stage_tournament_detail_exposes_group_stage_format(): void
+    {
+        $organizer = User::factory()->create();
+        $doubleStage = TournamentType::query()->create(['name' => 'double_stage']);
+        $singleElimination = TournamentFormat::query()->create(['name' => 'single_elimination']);
+        $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'type_id' => $doubleStage->id,
+            'format_id' => $singleElimination->id,
+            'title' => 'Double Stage Detail Cup',
+            'status' => 'registration_open',
+        ]);
+
+        TournamentDoubleStageSetting::query()->create([
+            'tournament_id' => $tournament->id,
+            'group_size' => 6,
+            'advance_per_group' => 2,
+            'group_stage_format_id' => $swiss->id,
+        ]);
+
+        $this->getJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertOk()
+            ->assertJsonPath('data.double_stage_settings.group_stage_format.id', $swiss->id)
+            ->assertJsonPath('data.double_stage_settings.group_stage_format.name', 'swiss');
+    }
+
     public function test_single_stage_round_robin_create_persists_scoring_and_tie_break_settings(): void
     {
         $organizer = $this->createActiveOrganizer();

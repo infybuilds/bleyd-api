@@ -32,6 +32,7 @@ class User extends Authenticatable implements MustVerifyEmailContract
         'password',
         'suspended_at',
         'suspension_reason',
+        'suspension_ends_at',
     ];
 
     /**
@@ -50,6 +51,7 @@ class User extends Authenticatable implements MustVerifyEmailContract
         return [
             'email_verified_at' => 'datetime',
             'suspended_at' => 'datetime',
+            'suspension_ends_at' => 'datetime',
             'birthday' => 'date',
             'password' => 'hashed',
         ];
@@ -57,7 +59,15 @@ class User extends Authenticatable implements MustVerifyEmailContract
 
     public function isSuspended(): bool
     {
-        return $this->suspended_at !== null;
+        if ($this->suspended_at === null) {
+            return false;
+        }
+
+        if ($this->suspension_ends_at === null) {
+            return true;
+        }
+
+        return $this->suspension_ends_at->isFuture();
     }
 
     public function address(): HasOne

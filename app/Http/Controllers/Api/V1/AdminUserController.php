@@ -3,34 +3,36 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\UpdateAdminUserRestrictionRequest;
+use App\Http\Resources\Api\V1\AdminUserRestrictionResource;
 use App\Models\User;
 use App\Services\Admin\AdminUserSuspensionService;
-use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 
 class AdminUserController extends Controller
 {
     public function __construct(private readonly AdminUserSuspensionService $suspensionService) {}
 
-    public function suspend(Request $request, User $user): JsonResponse
-    {
-        $validated = $request->validate([
-            'reason' => ['nullable', 'string', 'max:500'],
-        ]);
+    public function suspend(
+        UpdateAdminUserRestrictionRequest $request,
+        User $user
+    ): AdminUserRestrictionResource {
+        $validated = $request->validated();
 
-        $updated = $this->suspensionService->suspend($user, $validated['reason'] ?? null);
+        $updated = $this->suspensionService->suspend(
+            $user,
+            (string) $validated['duration'],
+            $validated['reason'] ?? null
+        );
 
-        return response()->json([
-            'message' => 'Account suspended.',
-            'suspended_at' => $updated->suspended_at,
-            'suspension_reason' => $updated->suspension_reason,
-        ]);
+        return (new AdminUserRestrictionResource($updated))
+            ->additional(['message' => 'Account restricted.']);
     }
 
-    public function unsuspend(User $user): JsonResponse
+    public function unsuspend(User $user): AdminUserRestrictionResource
     {
-        $this->suspensionService->unsuspend($user);
+        $updated = $this->suspensionService->unsuspend($user);
 
-        return response()->json(['message' => 'Account suspension lifted.']);
+        return (new AdminUserRestrictionResource($updated))
+            ->additional(['message' => 'Account restriction lifted.']);
     }
 }

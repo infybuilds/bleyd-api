@@ -1,29 +1,31 @@
 <?php
 
-use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
-use App\Http\Controllers\Api\V1\ChildAccountUpgradeController;
-use App\Http\Controllers\Api\V1\ChildProfileController;
-use App\Http\Controllers\Api\V1\ParentRequestController;
 use App\Http\Controllers\Api\V1\AdminRankingScoreController;
 use App\Http\Controllers\Api\V1\AdminUserController;
+use App\Http\Controllers\Api\V1\AuthController;
+use App\Http\Controllers\Api\V1\AuthSummaryController;
 use App\Http\Controllers\Api\V1\BattleController;
-use App\Http\Controllers\Api\V1\TournamentController;
+use App\Http\Controllers\Api\V1\ChildAccountUpgradeController;
+use App\Http\Controllers\Api\V1\ChildProfileController;
 use App\Http\Controllers\Api\V1\IncidentReportController;
 use App\Http\Controllers\Api\V1\IncidentReportMessageController;
 use App\Http\Controllers\Api\V1\LocationController;
 use App\Http\Controllers\Api\V1\NotificationController;
+use App\Http\Controllers\Api\V1\ParentRequestController;
+use App\Http\Controllers\Api\V1\PublicHomeController;
 use App\Http\Controllers\Api\V1\PublicBladerProfileController;
 use App\Http\Controllers\Api\V1\RankingController;
 use App\Http\Controllers\Api\V1\RequestImageController;
 use App\Http\Controllers\Api\V1\TournamentBracketGenerationController;
+use App\Http\Controllers\Api\V1\TournamentController;
 use App\Http\Controllers\Api\V1\TournamentMatchController;
 use App\Http\Controllers\Api\V1\TournamentPlayerController;
 use App\Http\Controllers\Api\V1\TournamentRegistrationController;
 use App\Http\Controllers\Api\V1\TournamentRequestController;
 use App\Http\Controllers\Api\V1\TournamentRoundController;
-use App\Http\Controllers\Api\V1\TournamentStationController;
 use App\Http\Controllers\Api\V1\TournamentStandingsController;
+use App\Http\Controllers\Api\V1\TournamentStationController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
@@ -39,6 +41,7 @@ Route::prefix('v1')->group(function (): void {
     Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])
         ->middleware('throttle:auth-login');
     Route::get('/auth/session', [AuthController::class, 'session']);
+    Route::get('/auth/summary', [AuthSummaryController::class, 'show']);
     Route::get('/auth/child-account-upgrades/{token}', [ChildAccountUpgradeController::class, 'show']);
     Route::post('/auth/child-account-upgrades/{token}/complete', [ChildAccountUpgradeController::class, 'complete'])
         ->middleware('throttle:auth-login');
@@ -47,6 +50,7 @@ Route::prefix('v1')->group(function (): void {
         ->name('verification.verify');
 
     Route::get('/bladers/{playerProfile}', [PublicBladerProfileController::class, 'show']);
+    Route::get('/public-home', [PublicHomeController::class, 'show']);
 
     Route::get('/rankings/types', [RankingController::class, 'types']);
     Route::get('/rankings/boards', [RankingController::class, 'boards']);
@@ -106,6 +110,7 @@ Route::prefix('v1')->group(function (): void {
         Route::middleware(['role:admin,sanctum'])->group(function (): void {
             Route::get('/admin/overview', [AdminDashboardController::class, 'overview']);
             Route::get('/admin/organizer-grants', [AdminDashboardController::class, 'organizerGrants']);
+            Route::get('/admin/rankings/boards/{board}/scores', [AdminRankingScoreController::class, 'index']);
             Route::patch('/admin/rankings/scores/{score}', [AdminRankingScoreController::class, 'update']);
             Route::delete('/admin/rankings/scores/{score}', [AdminRankingScoreController::class, 'destroy']);
             Route::post('/admin/users/{user}/suspend', [AdminUserController::class, 'suspend']);

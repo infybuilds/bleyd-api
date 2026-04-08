@@ -1,7 +1,10 @@
 <?php
 
+use App\Http\Controllers\Api\V1\AdminAnnouncementController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
+use App\Http\Controllers\Api\V1\AdminNewsController;
 use App\Http\Controllers\Api\V1\AdminRankingScoreController;
+use App\Http\Controllers\Api\V1\AdminSponsorController;
 use App\Http\Controllers\Api\V1\AdminUserController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\AuthSummaryController;
@@ -13,8 +16,8 @@ use App\Http\Controllers\Api\V1\IncidentReportMessageController;
 use App\Http\Controllers\Api\V1\LocationController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\ParentRequestController;
-use App\Http\Controllers\Api\V1\PublicHomeController;
 use App\Http\Controllers\Api\V1\PublicBladerProfileController;
+use App\Http\Controllers\Api\V1\PublicHomeController;
 use App\Http\Controllers\Api\V1\RankingController;
 use App\Http\Controllers\Api\V1\RequestImageController;
 use App\Http\Controllers\Api\V1\TournamentBracketGenerationController;
@@ -122,6 +125,11 @@ Route::prefix('v1')->group(function (): void {
         Route::middleware(['role:admin|moderator,sanctum'])->group(function (): void {
             Route::get('/parent-requests', [ParentRequestController::class, 'index']);
             Route::patch('/parent-requests/{parentRequest}', [ParentRequestController::class, 'review']);
+
+            Route::apiResource('admin/news', AdminNewsController::class)
+                ->parameters(['news' => 'newsArticle']);
+            Route::apiResource('admin/announcements', AdminAnnouncementController::class);
+            Route::apiResource('admin/sponsors', AdminSponsorController::class);
         });
 
         Route::middleware(['role:parent,sanctum'])->group(function (): void {

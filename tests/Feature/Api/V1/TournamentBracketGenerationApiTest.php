@@ -332,13 +332,190 @@ class TournamentBracketGenerationApiTest extends TestCase
         $this->assertSame($expected, $participantIds);
     }
 
+    public function test_double_stage_start_generates_swiss_group_stage_rounds_before_finals(): void
+    {
+        $organizer = User::factory()->create();
+        $users = User::factory()->count(8)->create();
+
+        $single = TournamentFormat::query()->create(['name' => 'single_elimination']);
+        $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+        $doubleStage = TournamentType::query()->create(['name' => 'double_stage']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'type_id' => $doubleStage->id,
+            'format_id' => $single->id,
+            'title' => 'Double Stage Swiss Start Cup',
+            'status' => 'registration_closed',
+        ]);
+
+        TournamentDoubleStageSetting::query()->create([
+            'tournament_id' => $tournament->id,
+            'group_size' => 4,
+            'advance_per_group' => 2,
+            'group_stage_format_id' => $swiss->id,
+        ]);
+
+        foreach ($users as $index => $user) {
+            $this->createPlayer($tournament, $user, seed: $index + 1);
+        }
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/start");
+
+        $response->assertCreated()
+            ->assertJsonPath('data.tournament.status', 'ongoing')
+            ->assertJsonPath('data.meta.mode', 'double_stage')
+            ->assertJsonPath('data.meta.group_stage_format', 'swiss')
+            ->assertJsonPath('data.meta.groups_created', 2)
+            ->assertJsonCount(2, 'data.rounds')
+            ->assertJsonCount(4, 'data.matches');
+
+        $rounds = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->orderBy('group_number')
+            ->orderBy('id')
+            ->get();
+
+        $this->assertCount(2, $rounds);
+        $this->assertSame([1, 2], $rounds->pluck('group_number')->map(static fn (mixed $value): int => (int) $value)->all());
+        $this->assertTrue($rounds->every(static fn (TournamentRound $round): bool => $round->bracket_type === 'swiss'));
+        $this->assertTrue($rounds->every(static fn (TournamentRound $round): bool => (int) $round->round_number === 1));
+
+        $this->assertDatabaseMissing('tournament_rounds', [
+            'tournament_id' => $tournament->id,
+            'bracket_type' => 'single_elimination',
+        ]);
+
+        $groupAssignments = TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->pluck('group_number')
+            ->all();
+
+        $this->assertCount(8, array_filter($groupAssignments, static fn (mixed $value): bool => $value !== null));
+    }
+
+    public function test_double_stage_start_generates_round_robin_group_stage_rounds_before_finals(): void
+    {
+        $organizer = User::factory()->create();
+        $users = User::factory()->count(8)->create();
+
+        $single = TournamentFormat::query()->create(['name' => 'single_elimination']);
+        $roundRobin = TournamentFormat::query()->create(['name' => 'round_robin']);
+        $doubleStage = TournamentType::query()->create(['name' => 'double_stage']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'type_id' => $doubleStage->id,
+            'format_id' => $single->id,
+            'title' => 'Double Stage Round Robin Start Cup',
+            'status' => 'registration_closed',
+        ]);
+
+        TournamentDoubleStageSetting::query()->create([
+            'tournament_id' => $tournament->id,
+            'group_size' => 4,
+            'advance_per_group' => 2,
+            'group_stage_format_id' => $roundRobin->id,
+        ]);
+
+        foreach ($users as $index => $user) {
+            $this->createPlayer($tournament, $user, seed: $index + 1);
+        }
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/start");
+
+        $response->assertCreated()
+            ->assertJsonPath('data.meta.group_stage_format', 'round_robin')
+            ->assertJsonPath('data.meta.groups_created', 2)
+            ->assertJsonCount(2, 'data.rounds')
+            ->assertJsonCount(12, 'data.matches');
+
+        $this->assertDatabaseMissing('tournament_rounds', [
+            'tournament_id' => $tournament->id,
+            'bracket_type' => 'single_elimination',
+        ]);
+    }
+
+    public function test_double_stage_group_stage_reporting_updates_group_local_ranks(): void
+    {
+        $organizer = User::factory()->create();
+        $users = User::factory()->count(4)->create();
+
+        $single = TournamentFormat::query()->create(['name' => 'single_elimination']);
+        $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+        $doubleStage = TournamentType::query()->create(['name' => 'double_stage']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'type_id' => $doubleStage->id,
+            'format_id' => $single->id,
+            'title' => 'Double Stage Group Rank Cup',
+            'status' => 'registration_closed',
+        ]);
+
+        TournamentDoubleStageSetting::query()->create([
+            'tournament_id' => $tournament->id,
+            'group_size' => 2,
+            'advance_per_group' => 1,
+            'group_stage_format_id' => $swiss->id,
+        ]);
+
+        foreach ($users as $index => $user) {
+            $this->createPlayer($tournament, $user, seed: $index + 1);
+        }
+
+        Sanctum::actingAs($organizer);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/start")->assertCreated();
+
+        $matches = TournamentMatch::query()
+            ->where('tournament_id', $tournament->id)
+            ->with('round:id,group_number')
+            ->orderBy('id')
+            ->get();
+
+        $this->assertCount(2, $matches);
+
+        foreach ($matches as $match) {
+            $this->postJson("/api/v1/tournaments/{$tournament->id}/matches/{$match->id}/report-result", [
+                'result' => 'p1',
+                'participant1_score' => 2,
+                'participant2_score' => 0,
+            ])->assertOk();
+        }
+
+        $playersByGroup = TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->orderBy('group_number')
+            ->orderBy('seed')
+            ->get()
+            ->groupBy('group_number');
+
+        $this->assertCount(2, $playersByGroup);
+
+        foreach ($playersByGroup as $groupPlayers) {
+            $orderedRanks = $groupPlayers
+                ->pluck('final_rank')
+                ->map(static fn (mixed $value): int => (int) $value)
+                ->sort()
+                ->values()
+                ->all();
+
+            $this->assertSame([1, 2], $orderedRanks);
+        }
+    }
+
     private function createPlayer(
         Tournament $tournament,
         User $user,
-        int $groupNumber,
-        int $finalRank,
+        ?int $groupNumber = null,
+        ?int $finalRank = null,
         ?float $score = null,
-        int $wins = 0
+        int $wins = 0,
+        ?int $seed = null,
     ): TournamentPlayer {
         return TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
@@ -348,6 +525,7 @@ class TournamentBracketGenerationApiTest extends TestCase
             'final_rank' => $finalRank,
             'score' => $score,
             'wins' => $wins,
+            'seed' => $seed,
         ]);
     }
 

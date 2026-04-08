@@ -11,7 +11,9 @@ use Illuminate\Support\Collection;
 class RoundRobinStandingsService
 {
     private const DEFAULT_RANKING_MODE = 'match_wins';
+
     private const METRIC_GROUP_PRECISION = 10;
+
     private const INTERNAL_SET_TIES_RULE = '__set_ties__';
 
     /**
@@ -44,7 +46,7 @@ class RoundRobinStandingsService
      *     tie_break_chain: array<int, string>
      * }
      */
-    public function buildStandings(Tournament $tournament): array
+    public function buildStandings(Tournament $tournament, ?int $groupNumber = null): array
     {
         $tournament->loadMissing('roundRobinSettings');
 
@@ -61,13 +63,16 @@ class RoundRobinStandingsService
         ]);
         $scoring = $this->resolveScoringSettingsFromTournament($tournament);
 
-        $participants = $this->resolveStandingsParticipants($tournament);
+        $participants = $this->resolveStandingsParticipants($tournament, $groupNumber);
 
         $matches = TournamentMatch::query()
             ->where('tournament_id', $tournament->id)
             ->where('status', 'completed')
-            ->whereHas('round', function (Builder $query): void {
+            ->whereHas('round', function (Builder $query) use ($groupNumber): void {
                 $query->whereRaw("LOWER(REPLACE(REPLACE(COALESCE(bracket_type, ''), '-', '_'), ' ', '_')) = ?", ['round_robin']);
+                if ($groupNumber !== null) {
+                    $query->where('group_number', $groupNumber);
+                }
             })
             ->get();
 
@@ -318,6 +323,7 @@ class RoundRobinStandingsService
 
             if (count($group) === 1) {
                 $resolved[] = $group[0];
+
                 continue;
             }
 
@@ -537,7 +543,7 @@ class RoundRobinStandingsService
     /**
      * @return Collection<int, TournamentPlayer>
      */
-    private function resolveStandingsParticipants(Tournament $tournament): Collection
+    private function resolveStandingsParticipants(Tournament $tournament, ?int $groupNumber = null): Collection
     {
         $tournament->loadMissing('registration');
 
@@ -545,6 +551,10 @@ class RoundRobinStandingsService
             ->where('tournament_id', $tournament->id)
             ->where('status', 'active')
             ->where('column_num', 1);
+
+        if ($groupNumber !== null) {
+            $eligibleQuery->where('group_number', $groupNumber);
+        }
 
         if ($tournament->registration?->require_check_in) {
             $eligibleQuery->whereNotNull('checked_in_at');
@@ -556,6 +566,9 @@ class RoundRobinStandingsService
             ->where('tournament_id', $tournament->id)
             ->where('column_num', 1)
             ->where('status', 'inactive')
+            ->when($groupNumber !== null, function ($query) use ($groupNumber): void {
+                $query->where('group_number', $groupNumber);
+            })
             ->pluck('id')
             ->all();
 

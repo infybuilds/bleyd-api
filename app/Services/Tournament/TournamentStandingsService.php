@@ -11,8 +11,7 @@ class TournamentStandingsService
     public function __construct(
         private readonly SwissStandingsService $swissStandings,
         private readonly RoundRobinStandingsService $roundRobinStandings,
-    ) {
-    }
+    ) {}
 
     /**
      * @return array<string, mixed>
@@ -27,7 +26,7 @@ class TournamentStandingsService
     /**
      * @return array<string, mixed>
      */
-    public function buildForMode(Tournament $tournament, string $mode): array
+    public function buildForMode(Tournament $tournament, string $mode, ?int $groupNumber = null): array
     {
         $normalizedMode = $this->normalizeMode($mode);
 
@@ -38,7 +37,7 @@ class TournamentStandingsService
         }
 
         if ($normalizedMode === 'swiss') {
-            $payload = $this->swissStandings->buildStandings($tournament);
+            $payload = $this->swissStandings->buildStandings($tournament, $groupNumber);
 
             return [
                 'mode' => 'swiss',
@@ -57,7 +56,7 @@ class TournamentStandingsService
             ];
         }
 
-        $payload = $this->roundRobinStandings->buildStandings($tournament);
+        $payload = $this->roundRobinStandings->buildStandings($tournament, $groupNumber);
 
         return [
             'mode' => 'round_robin',
@@ -78,9 +77,9 @@ class TournamentStandingsService
         ];
     }
 
-    public function syncTournamentPlayerStats(Tournament $tournament, string $mode): void
+    public function syncTournamentPlayerStats(Tournament $tournament, string $mode, ?int $groupNumber = null): void
     {
-        $payload = $this->buildForMode($tournament, $mode);
+        $payload = $this->buildForMode($tournament, $mode, $groupNumber);
 
         $rows = $payload['standings'] ?? [];
         if (! is_array($rows)) {
@@ -100,6 +99,9 @@ class TournamentStandingsService
             TournamentPlayer::query()
                 ->where('id', $playerId)
                 ->where('tournament_id', $tournament->id)
+                ->when($groupNumber !== null, function ($query) use ($groupNumber): void {
+                    $query->where('group_number', $groupNumber);
+                })
                 ->update([
                     'wins' => (int) ($entry['wins'] ?? 0),
                     'losses' => (int) ($entry['losses'] ?? 0),
@@ -109,12 +111,17 @@ class TournamentStandingsService
                 ]);
         }
 
+        $resetQuery = TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->when($groupNumber !== null, function ($query) use ($groupNumber): void {
+                $query->where('group_number', $groupNumber);
+            });
+
         if ($tournamentPlayerIds !== []) {
-            TournamentPlayer::query()
-                ->where('tournament_id', $tournament->id)
-                ->whereNotIn('id', $tournamentPlayerIds)
-                ->update(['final_rank' => null]);
+            $resetQuery->whereNotIn('id', $tournamentPlayerIds);
         }
+
+        $resetQuery->update(['final_rank' => null]);
     }
 
     /**

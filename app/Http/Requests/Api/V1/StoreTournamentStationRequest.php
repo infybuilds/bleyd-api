@@ -18,6 +18,8 @@ class StoreTournamentStationRequest extends FormRequest
     {
         return [
             'name' => ['required', 'string', 'max:255'],
+            'live_stream_url' => ['sometimes', 'nullable', 'url', 'max:2048'],
+            'description' => ['sometimes', 'nullable', 'string'],
             'is_active' => ['sometimes', 'boolean'],
         ];
     }

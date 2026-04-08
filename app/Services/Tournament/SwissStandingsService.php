@@ -11,6 +11,7 @@ use Illuminate\Support\Collection;
 class SwissStandingsService
 {
     private const DEFAULT_RANKING_MODE = 'standings_points';
+
     private const METRIC_GROUP_PRECISION = 10;
 
     /**
@@ -44,10 +45,10 @@ class SwissStandingsService
      *     tie_break_chain: array<int, string>
      * }
      */
-    public function buildStandings(Tournament $tournament): array
+    public function buildStandings(Tournament $tournament, ?int $groupNumber = null): array
     {
         $tournament->loadMissing('swissSettings');
-        $participants = $this->resolveStandingsParticipants($tournament);
+        $participants = $this->resolveStandingsParticipants($tournament, $groupNumber);
         $rankingMode = $this->normalizeRankingMode(
             (string) ($tournament->swissSettings?->ranking_mode ?? self::DEFAULT_RANKING_MODE)
         );
@@ -62,8 +63,11 @@ class SwissStandingsService
         $matches = TournamentMatch::query()
             ->where('tournament_id', $tournament->id)
             ->where('status', 'completed')
-            ->whereHas('round', function (Builder $query): void {
+            ->whereHas('round', function (Builder $query) use ($groupNumber): void {
                 $query->whereRaw("LOWER(REPLACE(REPLACE(COALESCE(bracket_type, ''), '-', '_'), ' ', '_')) = ?", ['swiss']);
+                if ($groupNumber !== null) {
+                    $query->where('group_number', $groupNumber);
+                }
             })
             ->get();
 
@@ -314,6 +318,7 @@ class SwissStandingsService
 
             if (count($group) === 1) {
                 $resolved[] = $group[0];
+
                 continue;
             }
 
@@ -515,7 +520,7 @@ class SwissStandingsService
     /**
      * @return Collection<int, TournamentPlayer>
      */
-    private function resolveStandingsParticipants(Tournament $tournament): Collection
+    private function resolveStandingsParticipants(Tournament $tournament, ?int $groupNumber = null): Collection
     {
         $tournament->loadMissing('registration');
 
@@ -523,6 +528,10 @@ class SwissStandingsService
             ->where('tournament_id', $tournament->id)
             ->where('status', 'active')
             ->where('column_num', 1);
+
+        if ($groupNumber !== null) {
+            $eligibleQuery->where('group_number', $groupNumber);
+        }
 
         if ($tournament->registration?->require_check_in) {
             $eligibleQuery->whereNotNull('checked_in_at');
@@ -534,6 +543,9 @@ class SwissStandingsService
             ->where('tournament_id', $tournament->id)
             ->where('column_num', 1)
             ->where('status', 'inactive')
+            ->when($groupNumber !== null, function ($query) use ($groupNumber): void {
+                $query->where('group_number', $groupNumber);
+            })
             ->pluck('id')
             ->all();
 

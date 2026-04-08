@@ -11,9 +11,7 @@ use Illuminate\Validation\ValidationException;
 
 class ReportTournamentMatchResultService
 {
-    public function __construct(private readonly TournamentStandingsService $standingsService)
-    {
-    }
+    public function __construct(private readonly TournamentStandingsService $standingsService) {}
 
     /**
      * @param  array<string, mixed>  $payload
@@ -33,7 +31,7 @@ class ReportTournamentMatchResultService
             $lockedMatch = TournamentMatch::query()
                 ->where('id', $matchId)
                 ->where('tournament_id', $tournament->id)
-                ->with('round:id,bracket,bracket_type,round_number')
+                ->with('round:id,bracket,bracket_type,round_number,group_number')
                 ->lockForUpdate()
                 ->firstOrFail();
 
@@ -559,6 +557,10 @@ class ReportTournamentMatchResultService
             return;
         }
 
-        $this->standingsService->syncTournamentPlayerStats($tournament, $mode);
+        $groupNumber = $match->round?->group_number !== null
+            ? (int) $match->round->group_number
+            : null;
+
+        $this->standingsService->syncTournamentPlayerStats($tournament, $mode, $groupNumber);
     }
 }

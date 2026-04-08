@@ -2,18 +2,15 @@
 
 namespace Tests\Feature\Tournament;
 
-use App\Models\Tournament;
-use App\Models\TournamentMatch;
-use App\Models\TournamentPlayer;
 use App\Models\TournamentRound;
 use Laravel\Sanctum\Sanctum;
 
 /**
  * Double-stage: Swiss group stage → Single Elimination finals.
  *
- * Group stage rounds are created directly (with group_number set) to satisfy
- * GenerateDoubleStageFinalsService requirements. Swiss pairings are paired
- * sequentially within each group for the test.
+ * These flow tests still create group-stage rounds directly so they can control
+ * exact pairings and result order, even though StartTournamentService now
+ * auto-generates the opening double-stage group round.
  */
 class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
 {
@@ -25,7 +22,7 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
     public function test_double_stage_swiss_single_elimination_full_flow_8_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $allUsers  = $this->createPlayers(8);
+        $allUsers = $this->createPlayers(8);
 
         $tournament = $this->createDoubleStageTournament(
             organizer: $organizer,
@@ -89,12 +86,12 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
         $this->completeTournament($tournament, $organizer);
 
         $this->assertDatabaseHas('tournaments', [
-            'id'     => $tournament->id,
+            'id' => $tournament->id,
             'status' => 'completed',
         ]);
 
         $this->assertDatabaseHas('tournament_players', [
-            'id'     => $inactivePlayer->id,
+            'id' => $inactivePlayer->id,
             'status' => 'inactive',
         ]);
 
@@ -110,7 +107,7 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
     public function test_double_stage_swiss_single_elimination_structure_20_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $allUsers  = $this->createPlayers(20);
+        $allUsers = $this->createPlayers(20);
 
         $tournament = $this->createDoubleStageTournament(
             organizer: $organizer,
@@ -150,7 +147,7 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
     public function test_double_stage_swiss_single_elimination_structure_50_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $allUsers  = $this->createPlayers(50);
+        $allUsers = $this->createPlayers(50);
 
         $tournament = $this->createDoubleStageTournament(
             organizer: $organizer,
@@ -190,7 +187,7 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
     public function test_double_stage_swiss_single_elimination_structure_100_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $allUsers  = $this->createPlayers(100);
+        $allUsers = $this->createPlayers(100);
 
         $tournament = $this->createDoubleStageTournament(
             organizer: $organizer,

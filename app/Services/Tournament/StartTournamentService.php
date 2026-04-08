@@ -13,9 +13,7 @@ use Illuminate\Validation\ValidationException;
 
 class StartTournamentService
 {
-    public function __construct(private readonly GenerateSwissRoundService $generateSwissRoundService)
-    {
-    }
+    public function __construct(private readonly GenerateSwissRoundService $generateSwissRoundService) {}
 
     /**
      * @return array{
@@ -30,7 +28,7 @@ class StartTournamentService
         return DB::transaction(function () use ($tournament): array {
             $lockedTournament = Tournament::query()
                 ->whereKey($tournament->id)
-                ->with(['format', 'roundRobinSettings'])
+                ->with(['type', 'format', 'roundRobinSettings', 'doubleStageSettings.groupStageFormat'])
                 ->lockForUpdate()
                 ->firstOrFail();
 
@@ -57,6 +55,7 @@ class StartTournamentService
                 ]);
             }
 
+            $typeKey = $this->resolveTournamentTypeKey($lockedTournament);
             $formatKey = $this->resolveTournamentFormatKey($lockedTournament);
             if ($formatKey === null) {
                 throw ValidationException::withMessages([
@@ -81,25 +80,36 @@ class StartTournamentService
             $lockedTournament->status = 'ongoing';
             $lockedTournament->save();
 
-            $generated = match ($formatKey) {
-                'swiss' => $this->generateSwiss($lockedTournament),
-                'round_robin' => $this->generateRoundRobin($lockedTournament, $activePlayers),
-                'single', 'single_elimination' => $this->generateElimination(
-                    tournament: $lockedTournament,
-                    activePlayers: $activePlayers,
-                    bracketType: 'single_elimination'
-                ),
-                'double', 'double_elimination' => $this->generateElimination(
-                    tournament: $lockedTournament,
-                    activePlayers: $activePlayers,
-                    bracketType: 'double_elimination'
-                ),
-                default => throw ValidationException::withMessages([
-                    'format' => ["Unsupported tournament format [{$formatKey}] for start generation."],
-                ]),
-            };
+            $generated = $typeKey === 'double_stage'
+                ? $this->generateDoubleStage($lockedTournament, $activePlayers)
+                : match ($formatKey) {
+                    'swiss' => $this->generateSwiss($lockedTournament),
+                    'round_robin' => $this->generateRoundRobin($lockedTournament, $activePlayers),
+                    'single', 'single_elimination' => $this->generateElimination(
+                        tournament: $lockedTournament,
+                        activePlayers: $activePlayers,
+                        bracketType: 'single_elimination'
+                    ),
+                    'double', 'double_elimination' => $this->generateElimination(
+                        tournament: $lockedTournament,
+                        activePlayers: $activePlayers,
+                        bracketType: 'double_elimination'
+                    ),
+                    default => throw ValidationException::withMessages([
+                        'format' => ["Unsupported tournament format [{$formatKey}] for start generation."],
+                    ]),
+                };
 
-            $lockedTournament->load(['organizerUser', 'category', 'type', 'format', 'registration', 'swissSettings', 'city']);
+            $lockedTournament->load([
+                'organizerUser',
+                'category',
+                'type',
+                'format',
+                'registration',
+                'swissSettings',
+                'doubleStageSettings.groupStageFormat',
+                'city',
+            ]);
             $lockedTournament->loadCount('players');
 
             return [
@@ -141,10 +151,100 @@ class StartTournamentService
      *     meta: array<string, mixed>
      * }
      */
+    private function generateDoubleStage(Tournament $tournament, Collection $activePlayers): array
+    {
+        $groupStageFormatKey = $this->resolveDoubleStageGroupStageFormatKey($tournament);
+        if (! in_array($groupStageFormatKey, ['swiss', 'round_robin'], true)) {
+            throw ValidationException::withMessages([
+                'double_stage_group_format' => ['Double-stage group stage format must be swiss or round_robin.'],
+            ]);
+        }
+
+        $configuredGroupSize = (int) ($tournament->doubleStageSettings?->group_size ?? 4);
+        $groupSize = max(2, $configuredGroupSize);
+        $activePlayerIds = $activePlayers
+            ->pluck('id')
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->values()
+            ->all();
+        $groups = $this->buildDoubleStageGroups($activePlayerIds, $groupSize);
+
+        TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->update([
+                'group_number' => null,
+                'final_rank' => null,
+                'score' => null,
+                'wins' => 0,
+                'losses' => 0,
+                'draws' => 0,
+            ]);
+
+        $rounds = new EloquentCollection;
+        $matches = new EloquentCollection;
+        $roundNumber = 1;
+
+        foreach ($groups as $groupNumber => $playerIds) {
+            TournamentPlayer::query()
+                ->where('tournament_id', $tournament->id)
+                ->whereIn('id', $playerIds)
+                ->update(['group_number' => $groupNumber]);
+
+            $groupGenerated = $groupStageFormatKey === 'swiss'
+                ? $this->createDoubleStageSwissGroupRound($tournament, $groupNumber, $roundNumber, $playerIds)
+                : $this->createDoubleStageRoundRobinGroupRound($tournament, $groupNumber, $roundNumber, $playerIds);
+
+            $rounds->push($groupGenerated['round']);
+            $groupGenerated['matches']->each(static function (TournamentMatch $match) use ($matches): void {
+                $matches->push($match);
+            });
+        }
+
+        $roundIds = $rounds->pluck('id')->all();
+        $matchIds = $matches->pluck('id')->all();
+
+        $rounds = TournamentRound::query()
+            ->whereIn('id', $roundIds)
+            ->orderBy('round_number')
+            ->orderBy('group_number')
+            ->orderBy('id')
+            ->withCount('matches')
+            ->get();
+
+        $matches = TournamentMatch::query()
+            ->whereIn('id', $matchIds)
+            ->orderBy('round_id')
+            ->orderBy('match_number')
+            ->orderBy('id')
+            ->with(['round', 'participant1', 'participant2', 'winnerPlayer'])
+            ->get();
+
+        return [
+            'rounds' => $rounds,
+            'matches' => $matches,
+            'meta' => [
+                'mode' => 'double_stage',
+                'group_stage_format' => $groupStageFormatKey,
+                'group_size' => $groupSize,
+                'groups_created' => count($groups),
+                'rounds_created' => $rounds->count(),
+                'matches_created' => $matches->count(),
+            ],
+        ];
+    }
+
+    /**
+     * @param  Collection<int, TournamentPlayer>  $activePlayers
+     * @return array{
+     *     rounds: Collection<int, TournamentRound>,
+     *     matches: Collection<int, TournamentMatch>,
+     *     meta: array<string, mixed>
+     * }
+     */
     private function generateRoundRobin(Tournament $tournament, Collection $activePlayers): array
     {
-        $rounds = new EloquentCollection();
-        $matches = new EloquentCollection();
+        $rounds = new EloquentCollection;
+        $matches = new EloquentCollection;
 
         $playerIds = $activePlayers->pluck('id')->map(static fn (mixed $id): int => (int) $id)->all();
         if (count($playerIds) % 2 === 1) {
@@ -236,8 +336,8 @@ class StartTournamentService
         Collection $activePlayers,
         string $bracketType
     ): array {
-        $rounds = new EloquentCollection();
-        $matches = new EloquentCollection();
+        $rounds = new EloquentCollection;
+        $matches = new EloquentCollection;
 
         $participantIds = $activePlayers->pluck('id')->map(static fn (mixed $id): int => (int) $id)->all();
         $bracketSize = $this->nextPowerOfTwo(count($participantIds));
@@ -343,6 +443,163 @@ class StartTournamentService
                 'rounds_created' => $rounds->count(),
                 'matches_created' => $matches->count(),
             ],
+        ];
+    }
+
+    /**
+     * @param  array<int, int>  $playerIds
+     * @return array<int, array<int, int>>
+     */
+    private function buildDoubleStageGroups(array $playerIds, int $groupSize): array
+    {
+        $playerCount = count($playerIds);
+        if ($playerCount === 0) {
+            return [];
+        }
+
+        $maxGroupCountWithoutSingletons = max(1, intdiv($playerCount, 2));
+        $preferredGroupCount = (int) ceil($playerCount / $groupSize);
+        $groupCount = max(1, min($preferredGroupCount, $maxGroupCountWithoutSingletons));
+        $groups = [];
+
+        for ($groupNumber = 1; $groupNumber <= $groupCount; $groupNumber++) {
+            $groups[$groupNumber] = [];
+        }
+
+        $groupIndex = 0;
+        $direction = 1;
+
+        foreach ($playerIds as $playerId) {
+            $groupNumber = $groupIndex + 1;
+            $groups[$groupNumber][] = $playerId;
+
+            if ($groupCount === 1) {
+                continue;
+            }
+
+            if ($direction === 1) {
+                if ($groupIndex === $groupCount - 1) {
+                    $direction = -1;
+                } else {
+                    $groupIndex++;
+                }
+
+                continue;
+            }
+
+            if ($groupIndex === 0) {
+                $direction = 1;
+            } else {
+                $groupIndex--;
+            }
+        }
+
+        return $groups;
+    }
+
+    /**
+     * @param  array<int, int>  $playerIds
+     * @return array{round: TournamentRound, matches: Collection<int, TournamentMatch>}
+     */
+    private function createDoubleStageRoundRobinGroupRound(
+        Tournament $tournament,
+        int $groupNumber,
+        int $roundNumber,
+        array $playerIds
+    ): array {
+        $round = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => $roundNumber,
+            'group_name' => "Group {$groupNumber}",
+            'bracket' => 'upper',
+            'bracket_type' => 'round_robin',
+            'group_number' => $groupNumber,
+        ]);
+
+        $createdMatches = new EloquentCollection;
+        $matchNumber = 1;
+        $playerCount = count($playerIds);
+
+        for ($i = 0; $i < $playerCount; $i++) {
+            for ($j = $i + 1; $j < $playerCount; $j++) {
+                $createdMatches->push(TournamentMatch::query()->create([
+                    'tournament_id' => $tournament->id,
+                    'round_id' => $round->id,
+                    'participant1_id' => $playerIds[$i],
+                    'participant2_id' => $playerIds[$j],
+                    'match_number' => $matchNumber++,
+                    'status' => 'pending',
+                ]));
+            }
+        }
+
+        return [
+            'round' => $round,
+            'matches' => $createdMatches,
+        ];
+    }
+
+    /**
+     * @param  array<int, int>  $playerIds
+     * @return array{round: TournamentRound, matches: Collection<int, TournamentMatch>}
+     */
+    private function createDoubleStageSwissGroupRound(
+        Tournament $tournament,
+        int $groupNumber,
+        int $roundNumber,
+        array $playerIds
+    ): array {
+        $round = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => $roundNumber,
+            'group_name' => "Group {$groupNumber}",
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => $groupNumber,
+        ]);
+
+        $createdMatches = new EloquentCollection;
+        $matchNumber = 1;
+        $playerCount = count($playerIds);
+
+        for ($index = 0; $index < $playerCount; $index += 2) {
+            $participant1Id = $playerIds[$index] ?? null;
+            $participant2Id = $playerIds[$index + 1] ?? null;
+
+            if ($participant1Id === null) {
+                continue;
+            }
+
+            if ($participant2Id === null) {
+                $createdMatches->push(TournamentMatch::query()->create([
+                    'tournament_id' => $tournament->id,
+                    'round_id' => $round->id,
+                    'participant1_id' => $participant1Id,
+                    'participant2_id' => null,
+                    'winner_player_id' => $participant1Id,
+                    'result' => 'bye',
+                    'is_bye' => true,
+                    'match_number' => $matchNumber++,
+                    'status' => 'completed',
+                    'finished_at' => now(),
+                ]));
+
+                continue;
+            }
+
+            $createdMatches->push(TournamentMatch::query()->create([
+                'tournament_id' => $tournament->id,
+                'round_id' => $round->id,
+                'participant1_id' => $participant1Id,
+                'participant2_id' => $participant2Id,
+                'match_number' => $matchNumber++,
+                'status' => 'pending',
+            ]));
+        }
+
+        return [
+            'round' => $round,
+            'matches' => $createdMatches,
         ];
     }
 
@@ -511,6 +768,32 @@ class StartTournamentService
         $name = $tournament->format()->value('name');
 
         return $this->normalizeFormatKey(is_string($name) ? $name : null);
+    }
+
+    private function resolveTournamentTypeKey(Tournament $tournament): ?string
+    {
+        if ($tournament->relationLoaded('type')) {
+            return $this->normalizeFormatKey($tournament->type?->name);
+        }
+
+        $name = $tournament->type()->value('name');
+
+        return $this->normalizeFormatKey(is_string($name) ? $name : null);
+    }
+
+    private function resolveDoubleStageGroupStageFormatKey(Tournament $tournament): ?string
+    {
+        if ($tournament->relationLoaded('doubleStageSettings') && $tournament->doubleStageSettings) {
+            $groupStageFormat = $tournament->doubleStageSettings->relationLoaded('groupStageFormat')
+                ? $tournament->doubleStageSettings->groupStageFormat
+                : $tournament->doubleStageSettings->groupStageFormat()->first();
+
+            return $this->normalizeFormatKey($groupStageFormat?->name);
+        }
+
+        $settings = $tournament->doubleStageSettings()->with('groupStageFormat')->first();
+
+        return $this->normalizeFormatKey($settings?->groupStageFormat?->name);
     }
 
     private function normalizeFormatKey(?string $value): ?string

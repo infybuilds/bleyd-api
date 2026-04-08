@@ -18,6 +18,8 @@ class TournamentStationFactory extends Factory
     {
         return [
             'name' => fake()->words(2, true) . ' Station',
+            'live_stream_url' => fake()->optional()->url(),
+            'description' => fake()->optional()->sentence(),
             'is_active' => true,
         ];
     }

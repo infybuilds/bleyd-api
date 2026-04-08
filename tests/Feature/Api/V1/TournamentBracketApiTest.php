@@ -40,6 +40,8 @@ class TournamentBracketApiTest extends TestCase
         $station = TournamentStation::query()->create([
             'tournament_id' => $tournament->id,
             'name' => 'Station A',
+            'live_stream_url' => 'https://example.com/live/station-a',
+            'description' => 'Main stream table.',
             'is_active' => true,
         ]);
 
@@ -70,7 +72,9 @@ class TournamentBracketApiTest extends TestCase
 
         $this->getJson("/api/v1/tournaments/{$tournament->id}/stations")
             ->assertOk()
-            ->assertJsonPath('data.0.id', $station->id);
+            ->assertJsonPath('data.0.id', $station->id)
+            ->assertJsonPath('data.0.live_stream_url', 'https://example.com/live/station-a')
+            ->assertJsonPath('data.0.description', 'Main stream table.');
 
         $this->getJson("/api/v1/tournaments/{$tournament->id}/matches")
             ->assertOk()
@@ -103,16 +107,32 @@ class TournamentBracketApiTest extends TestCase
 
         $create = $this->postJson("/api/v1/tournaments/{$tournament->id}/stations", [
             'name' => 'Station 1',
+            'live_stream_url' => 'https://example.com/live/station-1',
+            'description' => 'Front stream desk',
             'is_active' => true,
         ]);
 
-        $create->assertCreated()->assertJsonPath('data.name', 'Station 1');
+        $create->assertCreated()
+            ->assertJsonPath('data.name', 'Station 1')
+            ->assertJsonPath('data.live_stream_url', 'https://example.com/live/station-1')
+            ->assertJsonPath('data.description', 'Front stream desk');
         $stationId = (int) $create->json('data.id');
 
         $this->patchJson("/api/v1/tournaments/{$tournament->id}/stations/{$stationId}", [
             'name' => 'Station Updated',
+            'live_stream_url' => 'https://example.com/live/station-updated',
+            'description' => 'Updated stream desk',
             'is_active' => false,
-        ])->assertOk()->assertJsonPath('data.is_active', false);
+        ])->assertOk()
+            ->assertJsonPath('data.is_active', false)
+            ->assertJsonPath('data.live_stream_url', 'https://example.com/live/station-updated')
+            ->assertJsonPath('data.description', 'Updated stream desk');
+
+        $this->assertDatabaseHas('tournament_stations', [
+            'id' => $stationId,
+            'live_stream_url' => 'https://example.com/live/station-updated',
+            'description' => 'Updated stream desk',
+        ]);
 
         $this->deleteJson("/api/v1/tournaments/{$tournament->id}/stations/{$stationId}")
             ->assertNoContent();

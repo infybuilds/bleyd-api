@@ -18,6 +18,8 @@ class UpdateTournamentStationRequest extends FormRequest
     {
         return [
             'name' => ['sometimes', 'string', 'max:255'],
+            'live_stream_url' => ['sometimes', 'nullable', 'url', 'max:2048'],
+            'description' => ['sometimes', 'nullable', 'string'],
             'is_active' => ['sometimes', 'boolean'],
         ];
     }

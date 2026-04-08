@@ -4,16 +4,15 @@ namespace Tests\Feature\Tournament;
 
 use App\Models\Tournament;
 use App\Models\TournamentMatch;
-use App\Models\TournamentPlayer;
 use App\Models\TournamentRound;
 use Laravel\Sanctum\Sanctum;
 
 /**
  * Double-stage: Round Robin group stage → Single Elimination finals.
  *
- * Design note: StartTournamentService does not auto-generate group-stage rounds
- * for double_stage type tournaments. Group stage rounds must be created directly
- * with group_number set. This matches the approach used in TournamentBracketGenerationApiTest.
+ * These flow tests still create group-stage rounds directly so they can control
+ * exact pairings and result order, even though StartTournamentService now
+ * auto-generates the opening double-stage group round.
  */
 class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestCase
 {
@@ -25,7 +24,7 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
     public function test_double_stage_round_robin_single_elimination_full_flow_8_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $allUsers  = $this->createPlayers(8);
+        $allUsers = $this->createPlayers(8);
 
         $tournament = $this->createDoubleStageTournament(
             organizer: $organizer,
@@ -40,7 +39,8 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
         $this->checkInPlayers($tournament, $allPlayers, $organizer);
         $this->closeRegistration($tournament, $organizer);
 
-        // Set tournament to ongoing (skip /start — double-stage group stage is manual)
+        // Keep the flow deterministic by setting tournament ongoing and creating
+        // the group-stage rounds directly inside the test.
         Sanctum::actingAs($organizer);
         $this->patchJson("/api/v1/tournaments/{$tournament->id}", ['status' => 'ongoing'])
             ->assertOk();
@@ -114,13 +114,13 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
         $this->completeTournament($tournament, $organizer);
 
         $this->assertDatabaseHas('tournaments', [
-            'id'     => $tournament->id,
+            'id' => $tournament->id,
             'status' => 'completed',
         ]);
 
         // Inactive player record preserved
         $this->assertDatabaseHas('tournament_players', [
-            'id'     => $inactivePlayer->id,
+            'id' => $inactivePlayer->id,
             'status' => 'inactive',
         ]);
 
@@ -136,7 +136,7 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
     public function test_double_stage_round_robin_single_elimination_structure_20_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $allUsers  = $this->createPlayers(20);
+        $allUsers = $this->createPlayers(20);
 
         $tournament = $this->createDoubleStageTournament(
             organizer: $organizer,
@@ -192,7 +192,7 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
     public function test_double_stage_round_robin_single_elimination_structure_50_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $allUsers  = $this->createPlayers(50);
+        $allUsers = $this->createPlayers(50);
 
         $tournament = $this->createDoubleStageTournament(
             organizer: $organizer,
@@ -233,7 +233,7 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
     public function test_double_stage_round_robin_single_elimination_structure_100_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $allUsers  = $this->createPlayers(100);
+        $allUsers = $this->createPlayers(100);
 
         $tournament = $this->createDoubleStageTournament(
             organizer: $organizer,

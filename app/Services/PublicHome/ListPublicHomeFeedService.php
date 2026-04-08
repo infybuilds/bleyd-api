@@ -2,11 +2,15 @@
 
 namespace App\Services\PublicHome;
 
+use App\Models\Announcement;
+use App\Models\NewsArticle;
 use App\Models\RankingBoard;
 use App\Models\RankingScore;
+use App\Models\Sponsor;
 use App\Models\Tournament;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Storage;
 
 class ListPublicHomeFeedService
 {
@@ -24,10 +28,13 @@ class ListPublicHomeFeedService
      */
     public function handle(): array
     {
-        return Cache::remember('public_home_feed:v1', now()->addSeconds(60), function (): array {
+        return Cache::remember('public_home_feed:v2', now()->addSeconds(60), function (): array {
             return [
                 'tournaments' => $this->listUpcomingTournaments(),
                 'top_bladers' => $this->listTopBladers(),
+                'news' => $this->listNewsArticles(),
+                'announcements' => $this->listAnnouncements(),
+                'sponsors' => $this->listSponsors(),
             ];
         });
     }
@@ -96,6 +103,86 @@ class ListPublicHomeFeedService
                 'city' => $score->playerProfile?->city?->name ?: 'Unknown City',
                 'points_label' => sprintf('%s PTS', $this->normalizePoints($score->points)),
             ])
+            ->all();
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function listNewsArticles(): array
+    {
+        return NewsArticle::query()
+            ->select(['id', 'title', 'summary', 'picture', 'created_at', 'expires_at', 'status'])
+            ->where('status', 'active')
+            ->where(function (Builder $builder): void {
+                $builder
+                    ->whereNull('expires_at')
+                    ->orWhere('expires_at', '>', now());
+            })
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->limit(3)
+            ->get()
+            ->map(fn (NewsArticle $article): array => [
+                'id' => (string) $article->id,
+                'title' => $article->title ?: 'Untitled News',
+                'summary' => $article->summary ?: '',
+                'picture_url' => $article->picture
+                    ? Storage::disk('public')->url($article->picture)
+                    : null,
+                'date_label' => $article->created_at?->format('M j, Y') ?: 'Recently',
+            ])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function listAnnouncements(): array
+    {
+        return Announcement::query()
+            ->select(['id', 'title', 'content', 'created_at', 'expires_at', 'status'])
+            ->where('status', 'active')
+            ->where(function (Builder $builder): void {
+                $builder
+                    ->whereNull('expires_at')
+                    ->orWhere('expires_at', '>', now());
+            })
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->limit(3)
+            ->get()
+            ->map(fn (Announcement $announcement): array => [
+                'id' => (string) $announcement->id,
+                'title' => $announcement->title ?: 'Announcement',
+                'content' => $announcement->content ?: '',
+                'date_label' => $announcement->created_at?->format('M j, Y') ?: 'Recently',
+            ])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function listSponsors(): array
+    {
+        return Sponsor::query()
+            ->select(['id', 'name', 'description', 'picture', 'status'])
+            ->where('status', 'active')
+            ->orderByDesc('id')
+            ->limit(8)
+            ->get()
+            ->map(fn (Sponsor $sponsor): array => [
+                'id' => (string) $sponsor->id,
+                'name' => $sponsor->name ?: 'Sponsor',
+                'description' => $sponsor->description ?: '',
+                'picture_url' => $sponsor->picture
+                    ? Storage::disk('public')->url($sponsor->picture)
+                    : null,
+            ])
+            ->values()
             ->all();
     }
 

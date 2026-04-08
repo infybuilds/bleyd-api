@@ -2,10 +2,13 @@
 
 namespace Tests\Feature\Api\V1;
 
+use App\Models\Announcement;
+use App\Models\NewsArticle;
 use App\Models\PlayerProfile;
 use App\Models\RankingBoard;
 use App\Models\RankingScore;
 use App\Models\RankingType;
+use App\Models\Sponsor;
 use App\Models\Tournament;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
@@ -19,6 +22,7 @@ class PublicHomeApiTest extends TestCase
     public function test_public_home_returns_upcoming_tournaments_and_top_bladers(): void
     {
         $organizer = User::factory()->create();
+        $author = User::factory()->create();
 
         Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -73,17 +77,61 @@ class PublicHomeApiTest extends TestCase
             'rank_position' => 2,
         ]);
 
+        NewsArticle::factory()->create([
+            'author_user_id' => $author->id,
+            'title' => 'Live News',
+            'summary' => 'Published story',
+            'created_at' => now()->subDay(),
+        ]);
+        NewsArticle::factory()->inactive()->create([
+            'author_user_id' => $author->id,
+            'title' => 'Inactive News',
+        ]);
+        NewsArticle::factory()->expired()->create([
+            'author_user_id' => $author->id,
+            'title' => 'Expired News',
+        ]);
+
+        Announcement::factory()->create([
+            'author_user_id' => $author->id,
+            'title' => 'Live Announcement',
+            'content' => 'Published notice',
+            'created_at' => now()->subHours(4),
+        ]);
+        Announcement::factory()->inactive()->create([
+            'author_user_id' => $author->id,
+            'title' => 'Inactive Announcement',
+        ]);
+        Announcement::factory()->expired()->create([
+            'author_user_id' => $author->id,
+            'title' => 'Expired Announcement',
+        ]);
+
+        Sponsor::factory()->create([
+            'name' => 'Active Sponsor',
+            'description' => 'Sponsor description',
+        ]);
+        Sponsor::factory()->inactive()->create([
+            'name' => 'Inactive Sponsor',
+        ]);
+
         $this->getJson('/api/v1/public-home')
             ->assertOk()
             ->assertJsonCount(2, 'tournaments')
             ->assertJsonCount(2, 'top_bladers')
+            ->assertJsonCount(1, 'news')
+            ->assertJsonCount(1, 'announcements')
+            ->assertJsonCount(1, 'sponsors')
             ->assertJsonPath('tournaments.0.title', 'Soonest Cup')
             ->assertJsonPath('tournaments.1.title', 'Later Cup')
             ->assertJsonPath('top_bladers.0.name', 'Alpha Blader')
             ->assertJsonPath('top_bladers.0.rank', 1)
             ->assertJsonPath('top_bladers.0.points_label', '200 PTS')
             ->assertJsonPath('top_bladers.1.name', 'Beta Blader')
-            ->assertJsonPath('top_bladers.1.rank', 2);
+            ->assertJsonPath('top_bladers.1.rank', 2)
+            ->assertJsonPath('news.0.title', 'Live News')
+            ->assertJsonPath('announcements.0.title', 'Live Announcement')
+            ->assertJsonPath('sponsors.0.name', 'Active Sponsor');
     }
 
     public function test_public_home_returns_empty_top_bladers_when_no_active_board_exists(): void
@@ -101,7 +149,10 @@ class PublicHomeApiTest extends TestCase
             ->assertOk()
             ->assertJsonCount(1, 'tournaments')
             ->assertJsonPath('tournaments.0.title', 'Only Tournament')
-            ->assertJsonPath('top_bladers', []);
+            ->assertJsonPath('top_bladers', [])
+            ->assertJsonPath('news', [])
+            ->assertJsonPath('announcements', [])
+            ->assertJsonPath('sponsors', []);
     }
 
     private function createUserWithProfile(string $bladerName): PlayerProfile

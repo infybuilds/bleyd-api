@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Services\Tournament\DeleteTournamentService;
 use App\Services\Tournament\SwissRoundsConfigService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -49,6 +50,7 @@ class TournamentResource extends JsonResource
             && $checkInAdminOnly
             && in_array($viewerStatus, ['pending', 'active'], true)
         );
+        $viewerCanDelete = app(DeleteTournamentService::class)->canDelete($viewer, $this->resource);
 
         return [
             'id' => $this->id,
@@ -122,6 +124,7 @@ class TournamentResource extends JsonResource
                 }
             ),
             'viewer_can_open' => $viewerCanOpen,
+            'viewer_can_delete' => $viewerCanDelete,
             'viewer_requires_check_in' => $viewerRequiresCheckIn,
             'viewer_waiting_for_admin_check_in' => $viewerWaitingForAdminCheckIn,
             'viewer_player' => $this->whenLoaded('viewerPlayer', function (): ?array {

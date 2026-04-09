@@ -13,6 +13,7 @@ use App\Models\TournamentType;
 use App\Models\User;
 use App\Services\Auth\ActivePlayerProfileResolver;
 use App\Services\Tournament\CreateTournamentService;
+use App\Services\Tournament\DeleteTournamentService;
 use App\Services\Tournament\ListTournamentsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -27,6 +28,7 @@ class TournamentController extends Controller
         private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
         private readonly ListTournamentsService $listTournamentsService,
         private readonly CreateTournamentService $createTournamentService,
+        private readonly DeleteTournamentService $deleteTournamentService,
     ) {}
 
     public function index(Request $request): AnonymousResourceCollection
@@ -132,10 +134,7 @@ class TournamentController extends Controller
     {
         $user = $request->user();
         abort_if(! $user, Response::HTTP_UNAUTHORIZED);
-        $this->ensureCanCreateTournament($user);
-        abort_if((int) $user->id !== (int) $tournament->organizer_user_id, Response::HTTP_FORBIDDEN);
-
-        $tournament->delete();
+        $this->deleteTournamentService->handle($user, $tournament);
 
         return response()->noContent();
     }

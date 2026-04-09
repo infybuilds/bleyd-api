@@ -539,28 +539,44 @@ class TournamentApiTest extends TestCase
 
     public function test_authenticated_user_can_update_and_delete_tournament(): void
     {
+        Storage::fake('public');
+
         $user = $this->createActiveOrganizer();
         Sanctum::actingAs($user);
+
+        $bannerPath = 'tournament-banners/mutable/banner.jpg';
+        $paymentProofPath = 'tournament-payments/mutable-proof.png';
+        Storage::disk('public')->put($bannerPath, 'banner');
+        Storage::disk('public')->put($paymentProofPath, 'proof');
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $user->id,
             'title' => 'Mutable Cup',
             'status' => 'draft',
+            'banner_path' => $bannerPath,
+        ]);
+
+        TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $user->id,
+            'player_profile_id' => $this->ensureAccountProfileId($user),
+            'status' => 'active',
+            'payment_proof_path' => $paymentProofPath,
         ]);
 
         $updateResponse = $this->patchJson("/api/v1/tournaments/{$tournament->id}", [
             'title' => 'Mutable Cup Updated',
-            'status' => 'ongoing',
+            'status' => 'registration_open',
         ]);
 
         $updateResponse->assertOk()
             ->assertJsonPath('data.title', 'Mutable Cup Updated')
-            ->assertJsonPath('data.status', 'ongoing');
+            ->assertJsonPath('data.status', 'registration_open');
 
         $this->assertDatabaseHas('tournaments', [
             'id' => $tournament->id,
             'title' => 'Mutable Cup Updated',
-            'status' => 'ongoing',
+            'status' => 'registration_open',
         ]);
 
         $deleteResponse = $this->deleteJson("/api/v1/tournaments/{$tournament->id}");
@@ -569,6 +585,82 @@ class TournamentApiTest extends TestCase
         $this->assertDatabaseMissing('tournaments', [
             'id' => $tournament->id,
         ]);
+        Storage::disk('public')->assertMissing($bannerPath);
+        Storage::disk('public')->assertMissing($paymentProofPath);
+    }
+
+    public function test_organizer_cannot_delete_ongoing_tournament(): void
+    {
+        $user = $this->createActiveOrganizer();
+        Sanctum::actingAs($user);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $user->id,
+            'title' => 'Started Cup',
+            'status' => 'ongoing',
+        ]);
+
+        $this->deleteJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['status']);
+
+        $this->assertDatabaseHas('tournaments', [
+            'id' => $tournament->id,
+        ]);
+    }
+
+    public function test_admin_can_delete_any_tournament(): void
+    {
+        $organizer = $this->createActiveOrganizer();
+        $admin = User::factory()->create();
+        Role::findOrCreate('admin', 'sanctum');
+        $admin->assignRole('admin');
+
+        Sanctum::actingAs($admin);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Admin Delete Cup',
+            'status' => 'ongoing',
+        ]);
+
+        $this->deleteJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertNoContent();
+
+        $this->assertDatabaseMissing('tournaments', [
+            'id' => $tournament->id,
+        ]);
+    }
+
+    public function test_tournament_detail_exposes_viewer_can_delete_for_authorized_actor(): void
+    {
+        $organizer = $this->createActiveOrganizer();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Delete Capability Cup',
+            'status' => 'registration_open',
+        ]);
+
+        Sanctum::actingAs($organizer);
+        $this->getJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertOk()
+            ->assertJsonPath('data.viewer_can_delete', true);
+
+        $tournament->update(['status' => 'ongoing']);
+
+        $this->getJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertOk()
+            ->assertJsonPath('data.viewer_can_delete', false);
+
+        $admin = User::factory()->create();
+        Role::findOrCreate('admin', 'sanctum');
+        $admin->assignRole('admin');
+
+        Sanctum::actingAs($admin);
+        $this->getJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertOk()
+            ->assertJsonPath('data.viewer_can_delete', true);
     }
 
     public function test_updating_draft_tournament_rejects_past_start_date(): void

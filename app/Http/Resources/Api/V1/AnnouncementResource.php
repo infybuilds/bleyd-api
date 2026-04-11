@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Services\Support\RichTextSanitizer;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -12,10 +13,13 @@ class AnnouncementResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        /** @var RichTextSanitizer $richTextSanitizer */
+        $richTextSanitizer = app(RichTextSanitizer::class);
+
         return [
             'id' => $this->id,
             'title' => $this->title,
-            'content' => $this->content,
+            'content' => $richTextSanitizer->sanitize($this->content) ?? '',
             'status' => $this->status,
             'author_user_id' => $this->author_user_id,
             'expires_at' => $this->expires_at,

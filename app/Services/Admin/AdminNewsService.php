@@ -4,11 +4,16 @@ namespace App\Services\Admin;
 
 use App\Models\NewsArticle;
 use App\Models\User;
+use App\Services\Support\RichTextSanitizer;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Storage;
 
 class AdminNewsService
 {
+    public function __construct(
+        private readonly RichTextSanitizer $richTextSanitizer,
+    ) {}
+
     public function list(int $perPage = 25): LengthAwarePaginator
     {
         return NewsArticle::query()
@@ -31,7 +36,7 @@ class AdminNewsService
         return NewsArticle::create([
             'title' => $data['title'],
             'summary' => $data['summary'],
-            'description' => $data['description'] ?? null,
+            'description' => $this->richTextSanitizer->sanitize($data['description'] ?? null),
             'picture' => $picturePath,
             'status' => $data['status'] ?? 'active',
             'author_user_id' => $author->id,
@@ -45,8 +50,12 @@ class AdminNewsService
     public function update(NewsArticle $article, array $data): NewsArticle
     {
         $updateData = collect($data)->only([
-            'title', 'summary', 'description', 'status', 'expires_at',
+            'title', 'summary', 'status', 'expires_at',
         ])->toArray();
+
+        if (array_key_exists('description', $data)) {
+            $updateData['description'] = $this->richTextSanitizer->sanitize($data['description']);
+        }
 
         if (isset($data['picture'])) {
             if ($article->picture) {

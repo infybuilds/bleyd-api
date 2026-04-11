@@ -65,11 +65,12 @@ test('admin can create a news article', function () {
     $this->postJson('/api/v1/admin/news', [
         'title' => 'Tournament Season Starts',
         'summary' => 'The new tournament season begins this week.',
-        'description' => '<p>Full details about the upcoming season.</p>',
+        'description' => "Full details about the upcoming season.\n\nBring your launchers.",
         'expires_at' => now()->addDays(7)->toDateTimeString(),
     ])
         ->assertCreated()
         ->assertJsonPath('data.title', 'Tournament Season Starts')
+        ->assertJsonPath('data.description', '<p>Full details about the upcoming season.</p><p>Bring your launchers.</p>')
         ->assertJsonPath('data.status', 'active')
         ->assertJsonPath('data.author_user_id', $this->admin->id)
         ->assertJsonPath('message', 'News article created.');
@@ -98,14 +99,26 @@ test('admin can create a news article with image', function () {
 });
 
 test('admin can view a news article', function () {
-    $article = NewsArticle::factory()->create(['author_user_id' => $this->admin->id]);
+    $article = NewsArticle::factory()->create([
+        'author_user_id' => $this->admin->id,
+        'description' => '<script>alert(1)</script><h2>Visible Heading</h2><p>Body <a href="javascript:alert(1)">bad</a> <a href="https://example.com" target="_blank">good</a> <span style="background-color: yellow">highlight</span></p>',
+    ]);
 
     Sanctum::actingAs($this->admin);
 
-    $this->getJson("/api/v1/admin/news/{$article->id}")
+    $response = $this->getJson("/api/v1/admin/news/{$article->id}")
         ->assertOk()
         ->assertJsonPath('data.id', $article->id)
         ->assertJsonPath('data.author.id', $this->admin->id);
+
+    $description = (string) $response->json('data.description');
+
+    expect($description)
+        ->toContain('<h2>Visible Heading</h2>')
+        ->toContain('<mark>highlight</mark>')
+        ->toContain('rel="noopener noreferrer nofollow"')
+        ->not->toContain('<script')
+        ->not->toContain('javascript:');
 });
 
 test('admin can update a news article', function () {

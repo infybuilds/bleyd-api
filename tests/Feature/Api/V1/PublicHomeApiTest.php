@@ -81,6 +81,7 @@ class PublicHomeApiTest extends TestCase
             'author_user_id' => $author->id,
             'title' => 'Live News',
             'summary' => 'Published story',
+            'description' => '<script>alert(1)</script><h2>Paragraph one</h2><p>Paragraph two</p>',
             'created_at' => now()->subDay(),
         ]);
         NewsArticle::factory()->inactive()->create([
@@ -95,7 +96,7 @@ class PublicHomeApiTest extends TestCase
         Announcement::factory()->create([
             'author_user_id' => $author->id,
             'title' => 'Live Announcement',
-            'content' => 'Published notice',
+            'content' => "Published notice\n\nSecond paragraph",
             'created_at' => now()->subHours(4),
         ]);
         Announcement::factory()->inactive()->create([
@@ -115,7 +116,7 @@ class PublicHomeApiTest extends TestCase
             'name' => 'Inactive Sponsor',
         ]);
 
-        $this->getJson('/api/v1/public-home')
+        $response = $this->getJson('/api/v1/public-home')
             ->assertOk()
             ->assertJsonCount(2, 'tournaments')
             ->assertJsonCount(2, 'top_bladers')
@@ -130,8 +131,13 @@ class PublicHomeApiTest extends TestCase
             ->assertJsonPath('top_bladers.1.name', 'Beta Blader')
             ->assertJsonPath('top_bladers.1.rank', 2)
             ->assertJsonPath('news.0.title', 'Live News')
+            ->assertJsonPath('news.0.summary', 'Published story')
             ->assertJsonPath('announcements.0.title', 'Live Announcement')
+            ->assertJsonPath('announcements.0.content', '<p>Published notice</p><p>Second paragraph</p>')
             ->assertJsonPath('sponsors.0.name', 'Active Sponsor');
+
+        $this->assertSame('<h2>Paragraph one</h2><p>Paragraph two</p>', $response->json('news.0.description'));
+        $this->assertStringNotContainsString('<script', (string) $response->json('news.0.description'));
     }
 
     public function test_public_home_returns_empty_top_bladers_when_no_active_board_exists(): void

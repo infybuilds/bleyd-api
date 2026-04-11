@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Services\Support\RichTextSanitizer;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Facades\Storage;
@@ -13,11 +14,14 @@ class NewsArticleResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        /** @var RichTextSanitizer $richTextSanitizer */
+        $richTextSanitizer = app(RichTextSanitizer::class);
+
         return [
             'id' => $this->id,
             'title' => $this->title,
             'summary' => $this->summary,
-            'description' => $this->description,
+            'description' => $richTextSanitizer->sanitize($this->description),
             'picture_url' => $this->picture
                 ? Storage::disk('public')->url($this->picture)
                 : null,

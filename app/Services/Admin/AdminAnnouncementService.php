@@ -4,10 +4,15 @@ namespace App\Services\Admin;
 
 use App\Models\Announcement;
 use App\Models\User;
+use App\Services\Support\RichTextSanitizer;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 
 class AdminAnnouncementService
 {
+    public function __construct(
+        private readonly RichTextSanitizer $richTextSanitizer,
+    ) {}
+
     public function list(int $perPage = 25): LengthAwarePaginator
     {
         return Announcement::query()
@@ -23,7 +28,7 @@ class AdminAnnouncementService
     {
         return Announcement::create([
             'title' => $data['title'],
-            'content' => $data['content'],
+            'content' => $this->richTextSanitizer->sanitize($data['content']) ?? '',
             'status' => $data['status'] ?? 'active',
             'author_user_id' => $author->id,
             'expires_at' => $data['expires_at'] ?? null,
@@ -35,9 +40,13 @@ class AdminAnnouncementService
      */
     public function update(Announcement $announcement, array $data): Announcement
     {
-        $announcement->update(
-            collect($data)->only(['title', 'content', 'status', 'expires_at'])->toArray()
-        );
+        $updateData = collect($data)->only(['title', 'status', 'expires_at'])->toArray();
+
+        if (array_key_exists('content', $data)) {
+            $updateData['content'] = $this->richTextSanitizer->sanitize($data['content']) ?? '';
+        }
+
+        $announcement->update($updateData);
 
         return $announcement->fresh('author');
     }

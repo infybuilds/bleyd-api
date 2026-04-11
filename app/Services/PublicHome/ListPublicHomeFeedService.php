@@ -8,12 +8,17 @@ use App\Models\RankingBoard;
 use App\Models\RankingScore;
 use App\Models\Sponsor;
 use App\Models\Tournament;
+use App\Services\Support\RichTextSanitizer;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 
 class ListPublicHomeFeedService
 {
+    public function __construct(
+        private readonly RichTextSanitizer $richTextSanitizer,
+    ) {}
+
     /**
      * @var array<int, string>
      */
@@ -28,7 +33,7 @@ class ListPublicHomeFeedService
      */
     public function handle(): array
     {
-        return Cache::remember('public_home_feed:v2', now()->addSeconds(60), function (): array {
+        return Cache::remember('public_home_feed:v3', now()->addSeconds(60), function (): array {
             return [
                 'tournaments' => $this->listUpcomingTournaments(),
                 'top_bladers' => $this->listTopBladers(),
@@ -112,7 +117,7 @@ class ListPublicHomeFeedService
     private function listNewsArticles(): array
     {
         return NewsArticle::query()
-            ->select(['id', 'title', 'summary', 'picture', 'created_at', 'expires_at', 'status'])
+            ->select(['id', 'title', 'summary', 'description', 'picture', 'created_at', 'expires_at', 'status'])
             ->where('status', 'active')
             ->where(function (Builder $builder): void {
                 $builder
@@ -127,6 +132,7 @@ class ListPublicHomeFeedService
                 'id' => (string) $article->id,
                 'title' => $article->title ?: 'Untitled News',
                 'summary' => $article->summary ?: '',
+                'description' => $this->richTextSanitizer->sanitize($article->description),
                 'picture_url' => $article->picture
                     ? Storage::disk('public')->url($article->picture)
                     : null,
@@ -156,7 +162,7 @@ class ListPublicHomeFeedService
             ->map(fn (Announcement $announcement): array => [
                 'id' => (string) $announcement->id,
                 'title' => $announcement->title ?: 'Announcement',
-                'content' => $announcement->content ?: '',
+                'content' => $this->richTextSanitizer->sanitize($announcement->content) ?? '',
                 'date_label' => $announcement->created_at?->format('M j, Y') ?: 'Recently',
             ])
             ->values()

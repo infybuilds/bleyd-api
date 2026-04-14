@@ -11,6 +11,7 @@ class TournamentStandingsService
     public function __construct(
         private readonly SwissStandingsService $swissStandings,
         private readonly RoundRobinStandingsService $roundRobinStandings,
+        private readonly EliminationStandingsService $eliminationStandings,
     ) {}
 
     /**
@@ -18,9 +19,86 @@ class TournamentStandingsService
      */
     public function build(Tournament $tournament): array
     {
+        $tournament->loadMissing(['type', 'format', 'doubleStageSettings.groupStageFormat']);
+
+        if ($this->isDoubleStage($tournament)) {
+            return $this->buildDoubleStagePayload($tournament);
+        }
+
         $mode = $this->resolveStandingsMode($tournament);
 
         return $this->buildForMode($tournament, $mode);
+    }
+
+    private function isDoubleStage(Tournament $tournament): bool
+    {
+        return $this->normalizeMode((string) ($tournament->type?->name ?? '')) === 'double_stage';
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildDoubleStagePayload(Tournament $tournament): array
+    {
+        $groupFormatName = (string) ($tournament->doubleStageSettings?->groupStageFormat?->name ?? '');
+        $groupMode = $this->normalizeMode($groupFormatName);
+
+        $finalsFormatName = (string) ($tournament->format?->name ?? '');
+        $finalsMode = $this->normalizeMode($finalsFormatName);
+
+        $groupNumbers = TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereNotNull('group_number')
+            ->distinct()
+            ->orderBy('group_number')
+            ->pluck('group_number')
+            ->map(static fn ($value): int => (int) $value)
+            ->all();
+
+        $groups = [];
+        foreach ($groupNumbers as $groupNumber) {
+            try {
+                $groupPayload = $this->buildForMode($tournament, $groupMode, $groupNumber);
+            } catch (ValidationException) {
+                continue;
+            }
+
+            $groups[] = [
+                'group_number' => $groupNumber,
+                'mode' => $groupPayload['mode'] ?? $groupMode,
+                'columns' => $groupPayload['columns'] ?? [],
+                'scoring' => $groupPayload['scoring'] ?? [],
+                'ranking_mode' => $groupPayload['ranking_mode'] ?? null,
+                'standings' => $groupPayload['standings'] ?? [],
+            ];
+        }
+
+        $finals = [];
+        try {
+            $finalsPayload = $this->buildForMode($tournament, $finalsMode);
+            $finals = [
+                'mode' => $finalsPayload['mode'] ?? $finalsMode,
+                'columns' => $finalsPayload['columns'] ?? [],
+                'scoring' => $finalsPayload['scoring'] ?? [],
+                'ranking_mode' => $finalsPayload['ranking_mode'] ?? null,
+                'standings' => $finalsPayload['standings'] ?? [],
+            ];
+        } catch (ValidationException) {
+            $finals = [
+                'mode' => $finalsMode,
+                'columns' => [],
+                'standings' => [],
+            ];
+        }
+
+        return [
+            'mode' => 'double_stage',
+            'group_stage' => [
+                'mode' => $groupMode,
+                'groups' => $groups,
+            ],
+            'finals' => $finals,
+        ];
     }
 
     /**
@@ -30,9 +108,19 @@ class TournamentStandingsService
     {
         $normalizedMode = $this->normalizeMode($mode);
 
+        if (in_array($normalizedMode, ['single', 'single_elimination', 'double', 'double_elimination'], true)) {
+            return [
+                'mode' => in_array($normalizedMode, ['single', 'single_elimination'], true)
+                    ? 'single_elimination'
+                    : 'double_elimination',
+                'columns' => ['rank', 'participant'],
+                'standings' => $this->eliminationStandings->buildStandings($tournament),
+            ];
+        }
+
         if (! in_array($normalizedMode, ['swiss', 'round_robin'], true)) {
             throw ValidationException::withMessages([
-                'format' => ['Standings endpoint currently supports swiss and round_robin tournaments only.'],
+                'format' => ['Standings endpoint does not support this tournament mode.'],
             ]);
         }
 

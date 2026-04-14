@@ -4,13 +4,13 @@ namespace Tests\Feature\Tournament;
 
 use App\Models\OrganizerGrant;
 use App\Models\Tournament;
-use App\Models\TournamentDoubleStageSetting;
 use App\Models\TournamentFormat;
 use App\Models\TournamentMatch;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentRound;
 use App\Models\TournamentType;
 use App\Models\User;
+use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Role;
@@ -23,8 +23,6 @@ abstract class TournamentFlowTestCase extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-
-        $this->markTestSkipped('Temporarily disabled during tournament player-profile migration.');
     }
 
     /**
@@ -37,10 +35,10 @@ abstract class TournamentFlowTestCase extends TestCase
         $user->assignRole('organizer');
 
         OrganizerGrant::query()->create([
-            'user_id'          => $user->id,
-            'status'           => 'active',
-            'valid_until'      => now()->addDays(365)->toDateString(),
-            'last_renewed_at'  => now(),
+            'user_id' => $user->id,
+            'status' => 'active',
+            'valid_until' => now()->addDays(365)->toDateString(),
+            'last_renewed_at' => now(),
         ]);
 
         return $user;
@@ -75,24 +73,23 @@ abstract class TournamentFlowTestCase extends TestCase
     /**
      * Create a tournament. The organizer must already be authenticated (Sanctum::actingAs).
      *
-     * @param array<string, mixed> $extra
+     * @param  array<string, mixed>  $extra
      */
     protected function createTournament(User $organizer, string $formatName, ?string $typeName = null, array $extra = []): Tournament
     {
-        $format = $this->resolveFormat($formatName);
-        $type   = $typeName ? $this->resolveType($typeName) : null;
+        $resolvedTypeName = $typeName ?? 'single_stage';
+
+        $this->resolveFormat($formatName);
+        $this->resolveType($resolvedTypeName);
 
         Sanctum::actingAs($organizer);
 
         $payload = array_merge([
-            'title'       => "Test Tournament [{$formatName}]",
+            'title' => "Test Tournament [{$formatName}]",
             'format_name' => $formatName,
-            'status'      => 'draft',
+            'type_name' => $resolvedTypeName,
+            'status' => 'draft',
         ], $extra);
-
-        if ($type) {
-            $payload['type_name'] = $typeName;
-        }
 
         $response = $this->postJson('/api/v1/tournaments', $payload);
         $response->assertCreated();
@@ -105,7 +102,7 @@ abstract class TournamentFlowTestCase extends TestCase
     /**
      * Create a double-stage tournament with settings record.
      *
-     * @param array<string, mixed> $extra
+     * @param  array<string, mixed>  $extra
      */
     protected function createDoubleStageTournament(
         User $organizer,
@@ -115,18 +112,15 @@ abstract class TournamentFlowTestCase extends TestCase
         int $advancePerGroup,
         array $extra = []
     ): Tournament {
-        $tournament = $this->createTournament($organizer, $finalsFormatName, 'double_stage', $extra);
+        $this->resolveFormat($groupFormatName);
 
-        $groupFormat = $this->resolveFormat($groupFormatName);
+        $extra = array_merge([
+            'double_stage_group_format_name' => $groupFormatName,
+            'double_stage_group_size' => $groupSize,
+            'double_stage_advance_per_group' => $advancePerGroup,
+        ], $extra);
 
-        TournamentDoubleStageSetting::query()->create([
-            'tournament_id'         => $tournament->id,
-            'group_stage_format_id' => $groupFormat->id,
-            'group_size'            => $groupSize,
-            'advance_per_group'     => $advancePerGroup,
-        ]);
-
-        return $tournament->fresh();
+        return $this->createTournament($organizer, $finalsFormatName, 'double_stage', $extra);
     }
 
     /**
@@ -161,10 +155,14 @@ abstract class TournamentFlowTestCase extends TestCase
         Sanctum::actingAs($organizer);
         $players = [];
 
+        $sync = app(PlayerProfileSyncService::class);
+
         foreach ($users as $user) {
+            $profile = $sync->ensureAccountProfileFor($user);
+
             $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/players", [
-                'user_id' => $user->id,
-                'status'  => 'active',
+                'user_id' => $profile->id,
+                'status' => 'active',
             ]);
             $response->assertCreated();
             $players[] = TournamentPlayer::query()->findOrFail($response->json('data.id'));
@@ -184,7 +182,7 @@ abstract class TournamentFlowTestCase extends TestCase
 
         foreach ($players as $player) {
             $this->patchJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}", [
-                'status'   => 'active',
+                'status' => 'active',
                 'check_in' => true,
             ])->assertOk();
         }
@@ -258,12 +256,46 @@ abstract class TournamentFlowTestCase extends TestCase
     }
 
     /**
-     * Generate the next Swiss round. Returns response data.
+     * Resolve the Swiss round that should come "next" after the current round reports.
+     *
+     * Since match reporting now auto-advances Swiss tournaments, this helper first
+     * looks for an already-generated next round in the database. When none is
+     * present yet (round-limit reached, or tournament not auto-advanced for some
+     * reason) it falls back to the manual endpoint as a safety valve.
      *
      * @return array<string, mixed>
      */
     protected function generateSwissNextRound(Tournament $tournament, User $organizer): array
     {
+        $latest = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereRaw("LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?", ['swiss'])
+            ->whereNull('group_number')
+            ->orderByDesc('round_number')
+            ->first();
+
+        $autoAdvanced = $latest && TournamentMatch::query()
+            ->where('round_id', $latest->id)
+            ->where('status', '!=', 'completed')
+            ->exists();
+
+        if ($autoAdvanced && $latest) {
+            $pairings = (int) TournamentMatch::query()
+                ->where('round_id', $latest->id)
+                ->where('is_bye', false)
+                ->count();
+
+            return [
+                'round' => [
+                    'id' => $latest->id,
+                    'round_number' => $latest->round_number,
+                    'bracket_type' => $latest->bracket_type,
+                ],
+                'matches' => [],
+                'meta' => ['pairings_count' => $pairings],
+            ];
+        }
+
         Sanctum::actingAs($organizer);
         $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/swiss/generate-next-round");
         $response->assertCreated();
@@ -308,9 +340,9 @@ abstract class TournamentFlowTestCase extends TestCase
         foreach ($players as $index => $player) {
             $this->patchJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}", [
                 'group_number' => $groupNumber,
-                'final_rank'   => $startRank + $index,
-                'score'        => (float) (count($players) - $index),
-                'wins'         => count($players) - $index - 1,
+                'final_rank' => $startRank + $index,
+                'score' => (float) (count($players) - $index),
+                'wins' => count($players) - $index - 1,
             ])->assertOk();
         }
     }
@@ -334,11 +366,11 @@ abstract class TournamentFlowTestCase extends TestCase
 
         $round = TournamentRound::query()->create([
             'tournament_id' => $tournament->id,
-            'round_number'  => $nextRoundNumber,
-            'group_name'    => "Group {$groupNumber}",
-            'bracket'       => 'upper',
-            'bracket_type'  => $bracketType,
-            'group_number'  => $groupNumber,
+            'round_number' => $nextRoundNumber,
+            'group_name' => "Group {$groupNumber}",
+            'bracket' => 'upper',
+            'bracket_type' => $bracketType,
+            'group_number' => $groupNumber,
         ]);
 
         $matchNumber = 1;
@@ -347,12 +379,12 @@ abstract class TournamentFlowTestCase extends TestCase
         for ($i = 0; $i < $playerCount; $i++) {
             for ($j = $i + 1; $j < $playerCount; $j++) {
                 TournamentMatch::query()->create([
-                    'tournament_id'  => $tournament->id,
-                    'round_id'       => $round->id,
+                    'tournament_id' => $tournament->id,
+                    'round_id' => $round->id,
                     'participant1_id' => $groupPlayers[$i]->id,
                     'participant2_id' => $groupPlayers[$j]->id,
-                    'match_number'   => $matchNumber++,
-                    'status'         => 'pending',
+                    'match_number' => $matchNumber++,
+                    'status' => 'pending',
                 ]);
             }
         }
@@ -377,11 +409,11 @@ abstract class TournamentFlowTestCase extends TestCase
 
         $round = TournamentRound::query()->create([
             'tournament_id' => $tournament->id,
-            'round_number'  => $nextRoundNumber,
-            'group_name'    => "Group {$groupNumber}",
-            'bracket'       => 'upper',
-            'bracket_type'  => 'swiss',
-            'group_number'  => $groupNumber,
+            'round_number' => $nextRoundNumber,
+            'group_name' => "Group {$groupNumber}",
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => $groupNumber,
         ]);
 
         $matchNumber = 1;
@@ -391,25 +423,25 @@ abstract class TournamentFlowTestCase extends TestCase
             if (! isset($groupPlayers[$i + 1])) {
                 // bye
                 TournamentMatch::query()->create([
-                    'tournament_id'  => $tournament->id,
-                    'round_id'       => $round->id,
+                    'tournament_id' => $tournament->id,
+                    'round_id' => $round->id,
                     'participant1_id' => $groupPlayers[$i]->id,
                     'participant2_id' => null,
                     'winner_player_id' => $groupPlayers[$i]->id,
-                    'result'         => 'bye',
-                    'is_bye'         => true,
-                    'match_number'   => $matchNumber++,
-                    'status'         => 'completed',
-                    'finished_at'    => now(),
+                    'result' => 'bye',
+                    'is_bye' => true,
+                    'match_number' => $matchNumber++,
+                    'status' => 'completed',
+                    'finished_at' => now(),
                 ]);
             } else {
                 TournamentMatch::query()->create([
-                    'tournament_id'  => $tournament->id,
-                    'round_id'       => $round->id,
+                    'tournament_id' => $tournament->id,
+                    'round_id' => $round->id,
                     'participant1_id' => $groupPlayers[$i]->id,
                     'participant2_id' => $groupPlayers[$i + 1]->id,
-                    'match_number'   => $matchNumber++,
-                    'status'         => 'pending',
+                    'match_number' => $matchNumber++,
+                    'status' => 'pending',
                 ]);
             }
         }
@@ -444,6 +476,38 @@ abstract class TournamentFlowTestCase extends TestCase
             ->orderBy('id')
             ->get()
             ->all();
+    }
+
+    /**
+     * Create round 1 for every group then let the match-report auto-advance loop
+     * fill in subsequent Swiss rounds up to the group-size round limit.
+     *
+     * @param  array<int, TournamentPlayer[]>  $groupsPlayers  keyed by group number
+     */
+    protected function playDoubleStageSwissGroupStageUntilLimit(
+        Tournament $tournament,
+        array $groupsPlayers,
+        User $organizer
+    ): void {
+        foreach ($groupsPlayers as $groupNumber => $groupPlayers) {
+            $this->createGroupStageSwissRound($tournament, (int) $groupNumber, $groupPlayers);
+        }
+
+        $this->reportAllRoundsToCompletion($tournament, $organizer);
+    }
+
+    /**
+     * Resolve the first finals round for a double-stage finals bracket, ordered by round_number.
+     */
+    protected function firstFinalsRound(Tournament $tournament, string $bracketType): TournamentRound
+    {
+        return TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereNull('group_number')
+            ->where('bracket_type', $bracketType)
+            ->orderBy('round_number')
+            ->orderBy('id')
+            ->firstOrFail();
     }
 
     /**

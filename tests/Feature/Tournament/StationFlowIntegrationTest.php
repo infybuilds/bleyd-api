@@ -14,8 +14,8 @@ class StationFlowIntegrationTest extends TournamentFlowTestCase
 
     public function test_full_station_lifecycle(): void
     {
-        $organizer  = $this->createOrganizerWithGrant();
-        $users      = $this->createPlayers(4);
+        $organizer = $this->createOrganizerWithGrant();
+        $users = $this->createPlayers(4);
         $tournament = $this->createTournament($organizer, 'single_elimination');
 
         $this->openRegistration($tournament, $organizer);
@@ -78,8 +78,8 @@ class StationFlowIntegrationTest extends TournamentFlowTestCase
         $this->reportMatch($tournament, $match1, $organizer, 'p1');
 
         $this->assertDatabaseHas('tournament_matches', [
-            'id'         => $match1->id,
-            'status'     => 'completed',
+            'id' => $match1->id,
+            'status' => 'completed',
             'station_id' => $station1Id,
         ]);
 
@@ -108,8 +108,8 @@ class StationFlowIntegrationTest extends TournamentFlowTestCase
 
     public function test_delete_station_nulls_assigned_match_station_id(): void
     {
-        $organizer  = $this->createOrganizerWithGrant();
-        $users      = $this->createPlayers(4);
+        $organizer = $this->createOrganizerWithGrant();
+        $users = $this->createPlayers(4);
         $tournament = $this->createTournament($organizer, 'single_elimination');
 
         $this->openRegistration($tournament, $organizer);
@@ -140,7 +140,7 @@ class StationFlowIntegrationTest extends TournamentFlowTestCase
         )->assertOk();
 
         $this->assertDatabaseHas('tournament_matches', [
-            'id'         => $match->id,
+            'id' => $match->id,
             'station_id' => $station->id,
         ]);
 
@@ -151,7 +151,7 @@ class StationFlowIntegrationTest extends TournamentFlowTestCase
 
         // station_id should be nulled by cascade (nullOnDelete FK)
         $this->assertDatabaseHas('tournament_matches', [
-            'id'         => $match->id,
+            'id' => $match->id,
             'station_id' => null,
         ]);
 
@@ -164,10 +164,10 @@ class StationFlowIntegrationTest extends TournamentFlowTestCase
 
     public function test_station_index_scoped_to_tournament(): void
     {
-        $organizer1  = $this->createOrganizerWithGrant();
+        $organizer1 = $this->createOrganizerWithGrant();
         $tournament1 = $this->createTournament($organizer1, 'single_elimination');
 
-        $organizer2  = $this->createOrganizerWithGrant();
+        $organizer2 = $this->createOrganizerWithGrant();
         $tournament2 = $this->createTournament($organizer2, 'single_elimination');
 
         TournamentStation::factory()->count(3)->create(['tournament_id' => $tournament1->id]);
@@ -188,8 +188,8 @@ class StationFlowIntegrationTest extends TournamentFlowTestCase
 
     public function test_standings_unaffected_by_station_assignments(): void
     {
-        $organizer  = $this->createOrganizerWithGrant();
-        $users      = $this->createPlayers(4);
+        $organizer = $this->createOrganizerWithGrant();
+        $users = $this->createPlayers(4);
         $tournament = $this->createTournament($organizer, 'single_elimination');
 
         $this->openRegistration($tournament, $organizer);
@@ -218,9 +218,8 @@ class StationFlowIntegrationTest extends TournamentFlowTestCase
             )->assertOk();
         }
 
-        // single_elimination does not support standings — 422 expected (per design decision #3 in test suite docs)
         $standingsResponse = $this->getJson("/api/v1/tournaments/{$tournament->id}/standings");
-        $standingsResponse->assertUnprocessable();
+        $standingsResponse->assertOk();
     }
 
     // -------------------------------------------------------------------------
@@ -229,8 +228,8 @@ class StationFlowIntegrationTest extends TournamentFlowTestCase
 
     public function test_bracket_advances_correctly_after_station_assignments(): void
     {
-        $organizer  = $this->createOrganizerWithGrant();
-        $users      = $this->createPlayers(4);
+        $organizer = $this->createOrganizerWithGrant();
+        $users = $this->createPlayers(4);
         $tournament = $this->createTournament($organizer, 'single_elimination');
 
         $this->openRegistration($tournament, $organizer);

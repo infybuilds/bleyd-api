@@ -2,7 +2,6 @@
 
 namespace Tests\Feature\Tournament;
 
-use App\Models\Tournament;
 use App\Models\TournamentMatch;
 use App\Models\TournamentRound;
 use Laravel\Sanctum\Sanctum;
@@ -20,9 +19,9 @@ class DoubleEliminationFlowTest extends TournamentFlowTestCase
     public function test_double_elimination_full_flow_20_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $users     = $this->createPlayers(20);
+        $users = $this->createPlayers(20);
 
-        $tournament = $this->createTournament($organizer, 'double_elimination');
+        $tournament = $this->createTournament($organizer, 'double_elimination', 'single_stage');
         $this->openRegistration($tournament, $organizer);
         $players = $this->registerPlayers($tournament, $users, $organizer);
         $this->checkInPlayers($tournament, $players, $organizer);
@@ -32,11 +31,13 @@ class DoubleEliminationFlowTest extends TournamentFlowTestCase
 
         // Bracket size for 20 = 32, 5 rounds (upper bracket skeleton)
         $this->assertEquals(32, $data['meta']['bracket_size']);
-        $this->assertEquals(5, $data['meta']['rounds_created']);
+        $this->assertEquals(14, $data['meta']['rounds_created']); // upper 5 + lower 8 + grand finals 1
+        $this->assertEquals(5, $data['meta']['upper_rounds']);
+        $this->assertEquals(8, $data['meta']['lower_rounds']);
         $this->assertEquals('double_elimination', $data['meta']['mode']);
 
         $this->assertDatabaseHas('tournaments', [
-            'id'     => $tournament->id,
+            'id' => $tournament->id,
             'status' => 'ongoing',
         ]);
 
@@ -71,7 +72,7 @@ class DoubleEliminationFlowTest extends TournamentFlowTestCase
         $inactivePlayer = $players[0];
         $this->markPlayerInactive($tournament, $inactivePlayer, $organizer);
         $this->assertDatabaseHas('tournament_players', [
-            'id'     => $inactivePlayer->id,
+            'id' => $inactivePlayer->id,
             'status' => 'inactive',
         ]);
 
@@ -81,28 +82,26 @@ class DoubleEliminationFlowTest extends TournamentFlowTestCase
         $this->completeTournament($tournament, $organizer);
 
         $this->assertDatabaseHas('tournaments', [
-            'id'     => $tournament->id,
+            'id' => $tournament->id,
             'status' => 'completed',
         ]);
 
         // Inactive player record preserved
         $this->assertDatabaseHas('tournament_players', [
-            'id'     => $inactivePlayer->id,
+            'id' => $inactivePlayer->id,
             'status' => 'inactive',
         ]);
 
-        // Standings returns 422 for double_elimination
         Sanctum::actingAs($organizer);
-        $this->getJson("/api/v1/tournaments/{$tournament->id}/standings")
-            ->assertUnprocessable();
+        $this->getJson("/api/v1/tournaments/{$tournament->id}/standings")->assertOk();
     }
 
     public function test_double_elimination_bracket_size_50_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $users     = $this->createPlayers(50);
+        $users = $this->createPlayers(50);
 
-        $tournament = $this->createTournament($organizer, 'double_elimination');
+        $tournament = $this->createTournament($organizer, 'double_elimination', 'single_stage');
         $this->openRegistration($tournament, $organizer);
         $players = $this->registerPlayers($tournament, $users, $organizer);
         $this->checkInPlayers($tournament, $players, $organizer);
@@ -111,7 +110,9 @@ class DoubleEliminationFlowTest extends TournamentFlowTestCase
         $data = $this->startTournament($tournament, $organizer);
 
         $this->assertEquals(64, $data['meta']['bracket_size']);
-        $this->assertEquals(6, $data['meta']['rounds_created']);
+        $this->assertEquals(17, $data['meta']['rounds_created']); // upper 6 + lower 10 + grand finals 1
+        $this->assertEquals(6, $data['meta']['upper_rounds']);
+        $this->assertEquals(10, $data['meta']['lower_rounds']);
         $this->assertEquals('double_elimination', $data['meta']['mode']);
 
         $round1 = TournamentRound::query()
@@ -135,9 +136,9 @@ class DoubleEliminationFlowTest extends TournamentFlowTestCase
     public function test_double_elimination_bracket_size_100_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $users     = $this->createPlayers(100);
+        $users = $this->createPlayers(100);
 
-        $tournament = $this->createTournament($organizer, 'double_elimination');
+        $tournament = $this->createTournament($organizer, 'double_elimination', 'single_stage');
         $this->openRegistration($tournament, $organizer);
         $players = $this->registerPlayers($tournament, $users, $organizer);
         $this->checkInPlayers($tournament, $players, $organizer);
@@ -146,7 +147,9 @@ class DoubleEliminationFlowTest extends TournamentFlowTestCase
         $data = $this->startTournament($tournament, $organizer);
 
         $this->assertEquals(128, $data['meta']['bracket_size']);
-        $this->assertEquals(7, $data['meta']['rounds_created']);
+        $this->assertEquals(20, $data['meta']['rounds_created']); // upper 7 + lower 12 + grand finals 1
+        $this->assertEquals(7, $data['meta']['upper_rounds']);
+        $this->assertEquals(12, $data['meta']['lower_rounds']);
         $this->assertEquals('double_elimination', $data['meta']['mode']);
 
         $round1 = TournamentRound::query()

@@ -4,7 +4,6 @@ namespace Tests\Feature\Tournament;
 
 use App\Models\Tournament;
 use App\Models\TournamentMatch;
-use App\Models\TournamentRound;
 use Laravel\Sanctum\Sanctum;
 
 /**
@@ -85,31 +84,12 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
         // Generate finals
         $finalsData = $this->generateDoubleStageFinals($tournament, $organizer);
 
-        $this->assertEquals('single_elimination', $finalsData['round']['bracket_type']);
-        $this->assertEquals(2, $finalsData['meta']['pairings_count']);
+        $this->assertSame('single_elimination', $finalsData['meta']['finals_bracket_type']);
+        $this->assertSame(4, $finalsData['meta']['bracket_size']);
+        $this->assertSame(4, $finalsData['meta']['finalists_count']);
 
-        // 4 finalists (advance_per_group = 2, 2 groups)
-        // But inactive player is excluded → only 3 active group1 players → 2 advance from group1
-        // plus 2 from group2 = 4 total finalists expected if we have 2 active in group1 rank 1&2
-        // Assert finals round exists with no group_number
-        $finalsRound = TournamentRound::query()
-            ->where('tournament_id', $tournament->id)
-            ->whereNull('group_number')
-            ->where('bracket_type', 'single_elimination')
-            ->firstOrFail();
-
-        $this->assertNotNull($finalsRound);
-
-        // Finals matches exist
-        $finalsMatchCount = TournamentMatch::query()
-            ->where('tournament_id', $tournament->id)
-            ->where('round_id', $finalsRound->id)
-            ->where('is_bye', false)
-            ->count();
-        $this->assertGreaterThanOrEqual(1, $finalsMatchCount);
-
-        // Report finals
-        $this->reportAllMatchesInRound($tournament, $finalsRound, $organizer);
+        // Report the full SE finals bracket.
+        $this->reportAllRoundsToCompletion($tournament, $organizer);
 
         $this->completeTournament($tournament, $organizer);
 
@@ -124,10 +104,21 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
             'status' => 'inactive',
         ]);
 
-        // Standings not supported for double-stage finals format
         Sanctum::actingAs($organizer);
-        $this->getJson("/api/v1/tournaments/{$tournament->id}/standings")
-            ->assertUnprocessable();
+        $standings = $this->getJson("/api/v1/tournaments/{$tournament->id}/standings");
+        $standings->assertOk();
+        $standings->assertJsonPath('data.mode', 'double_stage');
+        $standings->assertJsonPath('data.group_stage.mode', 'round_robin');
+        $standings->assertJsonCount(2, 'data.group_stage.groups');
+        $standings->assertJsonPath('data.finals.mode', 'single_elimination');
+        $standings->assertJsonStructure([
+            'data' => [
+                'tournament_id',
+                'mode',
+                'group_stage' => ['mode', 'groups'],
+                'finals' => ['mode', 'columns', 'standings'],
+            ],
+        ]);
     }
 
     /**
@@ -181,9 +172,9 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
         // Generate finals: 4 groups × 2 advance = 8 finalists
         $finalsData = $this->generateDoubleStageFinals($tournament, $organizer);
 
-        $this->assertEquals('single_elimination', $finalsData['round']['bracket_type']);
-        $this->assertEquals(8, $finalsData['meta']['finalists_count']);
-        $this->assertEquals(4, $finalsData['meta']['pairings_count']); // 8 finalists → 4 first-round matches
+        $this->assertSame('single_elimination', $finalsData['meta']['finals_bracket_type']);
+        $this->assertSame(8, $finalsData['meta']['finalists_count']);
+        $this->assertSame(8, $finalsData['meta']['bracket_size']);
     }
 
     /**
@@ -222,9 +213,9 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
         // 5 groups × 2 advance = 10 finalists
         $finalsData = $this->generateDoubleStageFinals($tournament, $organizer);
 
-        $this->assertEquals('single_elimination', $finalsData['round']['bracket_type']);
-        $this->assertEquals(10, $finalsData['meta']['finalists_count']);
-        $this->assertEquals(5, $finalsData['meta']['pairings_count']); // 10 finalists → 5 matches (1 bye)
+        $this->assertSame('single_elimination', $finalsData['meta']['finals_bracket_type']);
+        $this->assertSame(10, $finalsData['meta']['finalists_count']);
+        $this->assertSame(16, $finalsData['meta']['bracket_size']);
     }
 
     /**
@@ -263,8 +254,8 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
         // 10 groups × 2 advance = 20 finalists
         $finalsData = $this->generateDoubleStageFinals($tournament, $organizer);
 
-        $this->assertEquals('single_elimination', $finalsData['round']['bracket_type']);
-        $this->assertEquals(20, $finalsData['meta']['finalists_count']);
-        $this->assertEquals(10, $finalsData['meta']['pairings_count']); // 20 finalists → 10 matches
+        $this->assertSame('single_elimination', $finalsData['meta']['finals_bracket_type']);
+        $this->assertSame(20, $finalsData['meta']['finalists_count']);
+        $this->assertSame(32, $finalsData['meta']['bracket_size']);
     }
 }

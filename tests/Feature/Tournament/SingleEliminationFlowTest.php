@@ -4,7 +4,6 @@ namespace Tests\Feature\Tournament;
 
 use App\Models\Tournament;
 use App\Models\TournamentMatch;
-use App\Models\TournamentPlayer;
 use App\Models\TournamentRound;
 use Laravel\Sanctum\Sanctum;
 
@@ -13,7 +12,7 @@ class SingleEliminationFlowTest extends TournamentFlowTestCase
     public function test_single_elimination_full_flow_20_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $users     = $this->createPlayers(20);
+        $users = $this->createPlayers(20);
 
         $tournament = $this->createTournament($organizer, 'single_elimination');
 
@@ -32,7 +31,7 @@ class SingleEliminationFlowTest extends TournamentFlowTestCase
 
         // Tournament is now ongoing
         $this->assertDatabaseHas('tournaments', [
-            'id'     => $tournament->id,
+            'id' => $tournament->id,
             'status' => 'ongoing',
         ]);
 
@@ -62,7 +61,7 @@ class SingleEliminationFlowTest extends TournamentFlowTestCase
         $this->markPlayerInactive($tournament, $inactivePlayer, $organizer);
 
         $this->assertDatabaseHas('tournament_players', [
-            'id'     => $inactivePlayer->id,
+            'id' => $inactivePlayer->id,
             'status' => 'inactive',
         ]);
 
@@ -73,26 +72,24 @@ class SingleEliminationFlowTest extends TournamentFlowTestCase
         $this->completeTournament($tournament, $organizer);
 
         $this->assertDatabaseHas('tournaments', [
-            'id'     => $tournament->id,
+            'id' => $tournament->id,
             'status' => 'completed',
         ]);
 
         // Inactive player record still exists with status inactive (score/history preserved)
         $this->assertDatabaseHas('tournament_players', [
-            'id'     => $inactivePlayer->id,
+            'id' => $inactivePlayer->id,
             'status' => 'inactive',
         ]);
 
-        // Standings endpoint returns 422 for single_elimination
         Sanctum::actingAs($organizer);
-        $this->getJson("/api/v1/tournaments/{$tournament->id}/standings")
-            ->assertUnprocessable();
+        $this->getJson("/api/v1/tournaments/{$tournament->id}/standings")->assertOk();
     }
 
     public function test_single_elimination_bracket_size_50_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $users     = $this->createPlayers(50);
+        $users = $this->createPlayers(50);
 
         $tournament = $this->createTournament($organizer, 'single_elimination');
         $this->openRegistration($tournament, $organizer);
@@ -129,7 +126,7 @@ class SingleEliminationFlowTest extends TournamentFlowTestCase
 
         // Tournament is ongoing
         $this->assertDatabaseHas('tournaments', [
-            'id'     => $tournament->id,
+            'id' => $tournament->id,
             'status' => 'ongoing',
         ]);
     }
@@ -137,7 +134,7 @@ class SingleEliminationFlowTest extends TournamentFlowTestCase
     public function test_single_elimination_bracket_size_100_players(): void
     {
         $organizer = $this->createOrganizerWithGrant();
-        $users     = $this->createPlayers(100);
+        $users = $this->createPlayers(100);
 
         $tournament = $this->createTournament($organizer, 'single_elimination');
         $this->openRegistration($tournament, $organizer);
@@ -173,7 +170,7 @@ class SingleEliminationFlowTest extends TournamentFlowTestCase
         $this->assertEquals(28, $byeCount);
 
         $this->assertDatabaseHas('tournaments', [
-            'id'     => $tournament->id,
+            'id' => $tournament->id,
             'status' => 'ongoing',
         ]);
     }

@@ -2,22 +2,19 @@
 
 namespace Tests\Feature\Tournament;
 
-use App\Models\TournamentRound;
 use Laravel\Sanctum\Sanctum;
 
 /**
  * Double-stage: Swiss group stage → Single Elimination finals.
  *
- * These flow tests still create group-stage rounds directly so they can control
- * exact pairings and result order, even though StartTournamentService now
- * auto-generates the opening double-stage group round.
+ * Flow tests create round 1 per group directly, then rely on the auto-advance
+ * match-report path to generate additional Swiss rounds up to the group's
+ * round limit (ceil(log2(groupSize))).
  */
 class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
 {
     /**
      * Full flow: 2 groups × 4 players = 8 total. Advance 2 per group → 4 finalists.
-     * Group stage: swiss (2 rounds per group, 2 matches each = 4 group matches total).
-     * Finals: single_elimination.
      */
     public function test_double_stage_swiss_single_elimination_full_flow_8_players(): void
     {
@@ -43,45 +40,23 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
         $group1Players = array_slice($allPlayers, 0, 4);
         $group2Players = array_slice($allPlayers, 4, 4);
 
-        // Assign groups
         $this->assignGroupNumbers($tournament, $group1Players, $organizer, 1, 1);
         $this->assignGroupNumbers($tournament, $group2Players, $organizer, 2, 1);
 
-        // Create one Swiss round per group (pairs sequentially: [0vs1, 2vs3])
-        $group1Round1 = $this->createGroupStageSwissRound($tournament, 1, $group1Players);
-        $group2Round1 = $this->createGroupStageSwissRound($tournament, 2, $group2Players);
+        $this->playDoubleStageSwissGroupStageUntilLimit(
+            $tournament,
+            [1 => $group1Players, 2 => $group2Players],
+            $organizer
+        );
 
-        // Assert round bracket_type is swiss and group_number is set
-        $this->assertEquals('swiss', $group1Round1->bracket_type);
-        $this->assertEquals(1, $group1Round1->group_number);
-        $this->assertEquals('swiss', $group2Round1->bracket_type);
-        $this->assertEquals(2, $group2Round1->group_number);
-
-        // Mark one player inactive
-        $inactivePlayer = $group1Players[3];
-        $this->markPlayerInactive($tournament, $inactivePlayer, $organizer);
-
-        // Report group 1 round 1
-        $this->reportAllMatchesInRound($tournament, $group1Round1, $organizer);
-
-        // Report group 2 round 1
-        $this->reportAllMatchesInRound($tournament, $group2Round1, $organizer);
-
-        // Generate finals
         $finalsData = $this->generateDoubleStageFinals($tournament, $organizer);
 
-        $this->assertEquals('single_elimination', $finalsData['round']['bracket_type']);
-        $this->assertGreaterThanOrEqual(1, $finalsData['meta']['pairings_count']);
+        $this->assertSame('single_elimination', $finalsData['meta']['finals_bracket_type']);
+        $this->assertSame(4, $finalsData['meta']['bracket_size']);
+        $this->assertSame(4, $finalsData['meta']['finalists_count']);
+        $this->assertNotEmpty($finalsData['rounds']);
 
-        // Assert finals round exists
-        $finalsRound = TournamentRound::query()
-            ->where('tournament_id', $tournament->id)
-            ->whereNull('group_number')
-            ->where('bracket_type', 'single_elimination')
-            ->firstOrFail();
-
-        // Report finals
-        $this->reportAllMatchesInRound($tournament, $finalsRound, $organizer);
+        $this->reportAllRoundsToCompletion($tournament, $organizer);
 
         $this->completeTournament($tournament, $organizer);
 
@@ -90,15 +65,8 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
             'status' => 'completed',
         ]);
 
-        $this->assertDatabaseHas('tournament_players', [
-            'id' => $inactivePlayer->id,
-            'status' => 'inactive',
-        ]);
-
-        // Finals format (single_elimination) → standings 422
         Sanctum::actingAs($organizer);
-        $this->getJson("/api/v1/tournaments/{$tournament->id}/standings")
-            ->assertUnprocessable();
+        $this->getJson("/api/v1/tournaments/{$tournament->id}/standings")->assertOk();
     }
 
     /**
@@ -125,20 +93,20 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
         Sanctum::actingAs($organizer);
         $this->patchJson("/api/v1/tournaments/{$tournament->id}", ['status' => 'ongoing'])->assertOk();
 
-        $groups = array_chunk($allPlayers, 5);
-
-        foreach ($groups as $groupIndex => $groupPlayers) {
+        $groupsPlayers = [];
+        foreach (array_chunk($allPlayers, 5) as $groupIndex => $groupPlayers) {
             $groupNumber = $groupIndex + 1;
             $this->assignGroupNumbers($tournament, $groupPlayers, $organizer, $groupNumber, 1);
-            $round = $this->createGroupStageSwissRound($tournament, $groupNumber, $groupPlayers);
-            $this->reportAllMatchesInRound($tournament, $round, $organizer);
+            $groupsPlayers[$groupNumber] = $groupPlayers;
         }
+
+        $this->playDoubleStageSwissGroupStageUntilLimit($tournament, $groupsPlayers, $organizer);
 
         $finalsData = $this->generateDoubleStageFinals($tournament, $organizer);
 
-        $this->assertEquals('single_elimination', $finalsData['round']['bracket_type']);
-        $this->assertEquals(8, $finalsData['meta']['finalists_count']);
-        $this->assertEquals(4, $finalsData['meta']['pairings_count']);
+        $this->assertSame('single_elimination', $finalsData['meta']['finals_bracket_type']);
+        $this->assertSame(8, $finalsData['meta']['finalists_count']);
+        $this->assertSame(8, $finalsData['meta']['bracket_size']);
     }
 
     /**
@@ -165,20 +133,20 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
         Sanctum::actingAs($organizer);
         $this->patchJson("/api/v1/tournaments/{$tournament->id}", ['status' => 'ongoing'])->assertOk();
 
-        $groups = array_chunk($allPlayers, 10);
-
-        foreach ($groups as $groupIndex => $groupPlayers) {
+        $groupsPlayers = [];
+        foreach (array_chunk($allPlayers, 10) as $groupIndex => $groupPlayers) {
             $groupNumber = $groupIndex + 1;
             $this->assignGroupNumbers($tournament, $groupPlayers, $organizer, $groupNumber, 1);
-            $round = $this->createGroupStageSwissRound($tournament, $groupNumber, $groupPlayers);
-            $this->reportAllMatchesInRound($tournament, $round, $organizer);
+            $groupsPlayers[$groupNumber] = $groupPlayers;
         }
+
+        $this->playDoubleStageSwissGroupStageUntilLimit($tournament, $groupsPlayers, $organizer);
 
         $finalsData = $this->generateDoubleStageFinals($tournament, $organizer);
 
-        $this->assertEquals('single_elimination', $finalsData['round']['bracket_type']);
-        $this->assertEquals(10, $finalsData['meta']['finalists_count']);
-        $this->assertEquals(5, $finalsData['meta']['pairings_count']);
+        $this->assertSame('single_elimination', $finalsData['meta']['finals_bracket_type']);
+        $this->assertSame(10, $finalsData['meta']['finalists_count']);
+        $this->assertSame(16, $finalsData['meta']['bracket_size']);
     }
 
     /**
@@ -205,19 +173,19 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
         Sanctum::actingAs($organizer);
         $this->patchJson("/api/v1/tournaments/{$tournament->id}", ['status' => 'ongoing'])->assertOk();
 
-        $groups = array_chunk($allPlayers, 10);
-
-        foreach ($groups as $groupIndex => $groupPlayers) {
+        $groupsPlayers = [];
+        foreach (array_chunk($allPlayers, 10) as $groupIndex => $groupPlayers) {
             $groupNumber = $groupIndex + 1;
             $this->assignGroupNumbers($tournament, $groupPlayers, $organizer, $groupNumber, 1);
-            $round = $this->createGroupStageSwissRound($tournament, $groupNumber, $groupPlayers);
-            $this->reportAllMatchesInRound($tournament, $round, $organizer);
+            $groupsPlayers[$groupNumber] = $groupPlayers;
         }
+
+        $this->playDoubleStageSwissGroupStageUntilLimit($tournament, $groupsPlayers, $organizer);
 
         $finalsData = $this->generateDoubleStageFinals($tournament, $organizer);
 
-        $this->assertEquals('single_elimination', $finalsData['round']['bracket_type']);
-        $this->assertEquals(20, $finalsData['meta']['finalists_count']);
-        $this->assertEquals(10, $finalsData['meta']['pairings_count']);
+        $this->assertSame('single_elimination', $finalsData['meta']['finals_bracket_type']);
+        $this->assertSame(20, $finalsData['meta']['finalists_count']);
+        $this->assertSame(32, $finalsData['meta']['bracket_size']);
     }
 }

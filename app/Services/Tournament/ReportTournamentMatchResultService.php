@@ -4,14 +4,20 @@ namespace App\Services\Tournament;
 
 use App\Models\Tournament;
 use App\Models\TournamentMatch;
+use App\Models\TournamentPlayer;
 use App\Models\TournamentRound;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 class ReportTournamentMatchResultService
 {
-    public function __construct(private readonly TournamentStandingsService $standingsService) {}
+    public function __construct(
+        private readonly TournamentStandingsService $standingsService,
+        private readonly GenerateSwissRoundService $generateSwissRoundService,
+        private readonly GenerateDoubleStageGroupSwissRoundService $generateDoubleStageGroupSwissRoundService,
+    ) {}
 
     /**
      * @param  array<string, mixed>  $payload
@@ -122,11 +128,100 @@ class ReportTournamentMatchResultService
             }
 
             $this->syncStandingsForSupportedModes($tournament, $lockedMatch);
+            $this->autoAdvanceSwissRoundIfComplete($tournament, $lockedMatch);
 
             return TournamentMatch::query()
                 ->with(['round', 'station', 'participant1', 'participant2', 'winnerPlayer', 'nextMatch', 'loserNextMatch'])
                 ->findOrFail($lockedMatch->id);
         });
+    }
+
+    private function autoAdvanceSwissRoundIfComplete(Tournament $tournament, TournamentMatch $match): void
+    {
+        $round = $match->round;
+        if (! $round instanceof TournamentRound) {
+            return;
+        }
+
+        if ($this->normalizeFormatKey($round->bracket_type) !== 'swiss') {
+            return;
+        }
+
+        if ($tournament->status !== 'ongoing') {
+            return;
+        }
+
+        $hasIncomplete = TournamentMatch::query()
+            ->where('round_id', $round->id)
+            ->where('status', '!=', 'completed')
+            ->exists();
+
+        if ($hasIncomplete) {
+            return;
+        }
+
+        if ($round->group_number === null) {
+            try {
+                $this->generateSwissRoundService->handle($tournament->loadMissing('format'));
+            } catch (ValidationException) {
+                // Round limit reached or another soft guard — expected, nothing to do.
+            } catch (Throwable) {
+                // Auto-advance must never surface errors on the match-report path.
+            }
+
+            return;
+        }
+
+        $this->autoAdvanceDoubleStageGroupSwissIfAllGroupsComplete($tournament);
+    }
+
+    private function autoAdvanceDoubleStageGroupSwissIfAllGroupsComplete(Tournament $tournament): void
+    {
+        $groupNumbers = TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('status', 'active')
+            ->whereNotNull('group_number')
+            ->distinct()
+            ->pluck('group_number')
+            ->map(static fn (mixed $value): int => (int) $value)
+            ->all();
+
+        if ($groupNumbers === []) {
+            return;
+        }
+
+        foreach ($groupNumbers as $groupNumber) {
+            $latestRound = TournamentRound::query()
+                ->where('tournament_id', $tournament->id)
+                ->where('group_number', $groupNumber)
+                ->whereRaw("LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?", ['swiss'])
+                ->orderByDesc('round_number')
+                ->orderByDesc('id')
+                ->first();
+
+            if (! $latestRound instanceof TournamentRound) {
+                return;
+            }
+
+            $hasIncomplete = TournamentMatch::query()
+                ->where('round_id', $latestRound->id)
+                ->where('status', '!=', 'completed')
+                ->exists();
+
+            if ($hasIncomplete) {
+                return;
+            }
+        }
+
+        try {
+            $this->generateDoubleStageGroupSwissRoundService->handle(
+                $tournament->loadMissing(['type', 'doubleStageSettings.groupStageFormat'])
+            );
+        } catch (ValidationException) {
+            // All groups at Swiss round limit — finals can now be triggered manually.
+        } catch (Throwable) {
+            // Auto-advance must never surface errors on the match-report path.
+        }
     }
 
     private function resolveWinner(

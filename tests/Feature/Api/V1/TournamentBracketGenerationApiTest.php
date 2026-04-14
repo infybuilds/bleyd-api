@@ -307,12 +307,13 @@ class TournamentBracketGenerationApiTest extends TestCase
         $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/double-stage/generate-finals");
 
         $response->assertCreated()
-            ->assertJsonPath('data.round.bracket_type', 'single_elimination')
-            ->assertJsonPath('data.round.round_number', 2)
+            ->assertJsonPath('data.rounds.0.bracket_type', 'single_elimination')
+            ->assertJsonPath('data.rounds.0.round_number', 2)
             ->assertJsonPath('data.meta.finals_bracket_type', 'single_elimination')
             ->assertJsonPath('data.meta.finalists_count', 2)
-            ->assertJsonPath('data.meta.pairings_count', 1);
+            ->assertJsonPath('data.meta.bracket_size', 2);
 
+        $response->assertJsonCount(1, 'data.rounds');
         $response->assertJsonCount(1, 'data.matches');
 
         $finalMatch = TournamentMatch::query()

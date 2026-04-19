@@ -9,6 +9,120 @@ use Laravel\Sanctum\Sanctum;
 class StationFlowIntegrationTest extends TournamentFlowTestCase
 {
     // -------------------------------------------------------------------------
+    // AUTO ASSIGNMENT
+    // -------------------------------------------------------------------------
+
+    public function test_starting_tournament_auto_assigns_pre_created_active_stations(): void
+    {
+        $organizer = $this->createOrganizerWithGrant();
+        $users = $this->createPlayers(4);
+        $tournament = $this->createTournament($organizer, 'single_elimination', null, [
+            'auto_assign_stations' => true,
+        ]);
+
+        $stationAlpha = TournamentStation::factory()->create([
+            'tournament_id' => $tournament->id,
+            'name' => 'Station Alpha',
+            'is_active' => true,
+        ]);
+        $inactiveStation = TournamentStation::factory()->create([
+            'tournament_id' => $tournament->id,
+            'name' => 'Station Inactive',
+            'is_active' => false,
+        ]);
+        $stationBeta = TournamentStation::factory()->create([
+            'tournament_id' => $tournament->id,
+            'name' => 'Station Beta',
+            'is_active' => true,
+        ]);
+
+        $this->openRegistration($tournament, $organizer);
+        $players = $this->registerPlayers($tournament, $users, $organizer);
+        $this->checkInPlayers($tournament, $players, $organizer);
+        $this->closeRegistration($tournament, $organizer);
+
+        $data = $this->startTournament($tournament, $organizer);
+
+        $openingMatches = TournamentMatch::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('status', 'pending')
+            ->where('is_bye', false)
+            ->whereNotNull('participant1_id')
+            ->whereNotNull('participant2_id')
+            ->orderBy('id')
+            ->get();
+
+        $this->assertCount(2, $openingMatches);
+
+        $assignedStationIds = $openingMatches->pluck('station_id')->sort()->values()->all();
+
+        $this->assertSame(
+            collect([$stationAlpha->id, $stationBeta->id])->sort()->values()->all(),
+            $assignedStationIds
+        );
+        $this->assertNotContains($inactiveStation->id, $assignedStationIds);
+
+        $responseStationIds = collect($data['matches'])
+            ->filter(static fn (array $match): bool => ! $match['is_bye']
+                && $match['participant1_id'] !== null
+                && $match['participant2_id'] !== null)
+            ->pluck('station_id')
+            ->filter()
+            ->sort()
+            ->values()
+            ->all();
+
+        $this->assertSame($assignedStationIds, $responseStationIds);
+    }
+
+    public function test_creating_station_after_start_auto_assigns_that_station_to_first_open_match(): void
+    {
+        $organizer = $this->createOrganizerWithGrant();
+        $users = $this->createPlayers(4);
+        $tournament = $this->createTournament($organizer, 'single_elimination', null, [
+            'auto_assign_stations' => true,
+        ]);
+
+        $this->openRegistration($tournament, $organizer);
+        $players = $this->registerPlayers($tournament, $users, $organizer);
+        $this->checkInPlayers($tournament, $players, $organizer);
+        $this->closeRegistration($tournament, $organizer);
+        $this->startTournament($tournament, $organizer);
+
+        $tournament = $tournament->fresh();
+
+        $openingMatches = TournamentMatch::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('status', 'pending')
+            ->where('is_bye', false)
+            ->whereNotNull('participant1_id')
+            ->whereNotNull('participant2_id')
+            ->orderBy('id')
+            ->get();
+
+        $firstMatch = $openingMatches->firstOrFail();
+        $secondMatch = $openingMatches->skip(1)->firstOrFail();
+
+        Sanctum::actingAs($organizer);
+        $response = $this->postJson(
+            "/api/v1/tournaments/{$tournament->id}/stations",
+            ['name' => 'Station Alpha']
+        );
+
+        $response->assertCreated();
+        $stationId = $response->json('data.id');
+
+        $this->assertDatabaseHas('tournament_matches', [
+            'id' => $firstMatch->id,
+            'station_id' => $stationId,
+        ]);
+        $this->assertDatabaseHas('tournament_matches', [
+            'id' => $secondMatch->id,
+            'station_id' => null,
+        ]);
+    }
+
+    // -------------------------------------------------------------------------
     // FULL LIFECYCLE
     // -------------------------------------------------------------------------
 

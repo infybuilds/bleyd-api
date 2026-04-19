@@ -100,6 +100,15 @@ class RegisterTournamentPlayerService
             }
         }
 
+        if (
+            ($payload['status'] ?? '') === 'active'
+            && ! isset($payload['checked_in_at'])
+            && ! (bool) ($registration?->require_check_in ?? false)
+        ) {
+            $payload['checked_in_at'] = now();
+            $payload['checked_in_by'] = $actor->id;
+        }
+
         $legacyProfilelessPlayer = $this->findLegacyProfilelessAccountEntry(
             tournament: $tournament,
             targetOwner: $targetOwner,
@@ -140,7 +149,7 @@ class RegisterTournamentPlayerService
     }
 
     /**
-     * @param array<string, mixed> $payload
+     * @param  array<string, mixed>  $payload
      */
     private function reconcileLegacyProfilelessAccountEntry(
         TournamentPlayer $legacyPlayer,

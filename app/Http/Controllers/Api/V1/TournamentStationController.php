@@ -8,6 +8,7 @@ use App\Http\Requests\Api\V1\UpdateTournamentStationRequest;
 use App\Http\Resources\Api\V1\TournamentStationResource;
 use App\Models\Tournament;
 use App\Models\TournamentStation;
+use App\Services\Tournament\AutoAssignTournamentStationsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -15,6 +16,10 @@ use Illuminate\Http\Response;
 
 class TournamentStationController extends Controller
 {
+    public function __construct(
+        private readonly AutoAssignTournamentStationsService $autoAssignTournamentStationsService,
+    ) {}
+
     public function index(Request $request, Tournament $tournament): AnonymousResourceCollection
     {
         $query = TournamentStation::query()->where('tournament_id', $tournament->id);
@@ -46,6 +51,8 @@ class TournamentStationController extends Controller
         ]);
 
         $station->refresh();
+
+        $this->autoAssignTournamentStationsService->handle($tournament, [(int) $station->id]);
 
         return (new TournamentStationResource($station))
             ->response()

@@ -3,7 +3,9 @@
 namespace App\Services\Tournament;
 
 use App\Models\Tournament;
+use App\Models\TournamentMatch;
 use App\Models\TournamentPlayer;
+use App\Models\TournamentRound;
 use Illuminate\Validation\ValidationException;
 
 class TournamentStandingsService
@@ -75,7 +77,7 @@ class TournamentStandingsService
 
         $finals = [];
         try {
-            $finalsPayload = $this->buildForMode($tournament, $finalsMode);
+            $finalsPayload = $this->buildDoubleStageFinalsPayload($tournament, $finalsMode);
             $finals = [
                 'mode' => $finalsPayload['mode'] ?? $finalsMode,
                 'columns' => $finalsPayload['columns'] ?? [],
@@ -104,6 +106,82 @@ class TournamentStandingsService
     /**
      * @return array<string, mixed>
      */
+    private function buildDoubleStageFinalsPayload(Tournament $tournament, string $finalsMode): array
+    {
+        $normalizedMode = $this->normalizeMode($finalsMode);
+        $isEliminationMode = in_array(
+            $normalizedMode,
+            ['single', 'single_elimination', 'double', 'double_elimination'],
+            true
+        );
+
+        if (! $isEliminationMode) {
+            return $this->buildForMode($tournament, $normalizedMode);
+        }
+
+        $mode = in_array($normalizedMode, ['single', 'single_elimination'], true)
+            ? 'single_elimination'
+            : 'double_elimination';
+
+        [$participantIds, $roundIds] = $this->resolveDoubleStageFinalsContext($tournament, $mode);
+
+        return [
+            'mode' => $mode,
+            'columns' => ['rank', 'participant'],
+            'standings' => $participantIds === [] || $roundIds === []
+                ? []
+                : $this->mapEliminationStandings(
+                    $this->eliminationStandings->buildStandings(
+                        $tournament,
+                        participantIds: $participantIds,
+                        roundIds: $roundIds,
+                    )
+                ),
+        ];
+    }
+
+    /**
+     * @return array{0: array<int, int>, 1: array<int, int>}
+     */
+    private function resolveDoubleStageFinalsContext(Tournament $tournament, string $finalsMode): array
+    {
+        $roundIds = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereNull('group_number')
+            ->whereRaw(
+                "LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?",
+                [$finalsMode]
+            )
+            ->orderBy('round_number')
+            ->orderBy('id')
+            ->pluck('id')
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->all();
+
+        if ($roundIds === []) {
+            return [[], []];
+        }
+
+        $participantIds = TournamentMatch::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereIn('round_id', $roundIds)
+            ->get(['participant1_id', 'participant2_id'])
+            ->flatMap(static function (TournamentMatch $match): array {
+                return array_values(array_filter([
+                    $match->participant1_id !== null ? (int) $match->participant1_id : null,
+                    $match->participant2_id !== null ? (int) $match->participant2_id : null,
+                ]));
+            })
+            ->unique()
+            ->values()
+            ->all();
+
+        return [$participantIds, $roundIds];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
     public function buildForMode(Tournament $tournament, string $mode, ?int $groupNumber = null): array
     {
         $normalizedMode = $this->normalizeMode($mode);
@@ -114,7 +192,9 @@ class TournamentStandingsService
                     ? 'single_elimination'
                     : 'double_elimination',
                 'columns' => ['rank', 'participant'],
-                'standings' => $this->eliminationStandings->buildStandings($tournament),
+                'standings' => $this->mapEliminationStandings(
+                    $this->eliminationStandings->buildStandings($tournament)
+                ),
             ];
         }
 
@@ -236,6 +316,32 @@ class TournamentStandingsService
                 'tb' => (int) $row['tb'],
                 'matches_played' => (int) $row['matches_played'],
                 'seed' => isset($row['seed']) ? (int) $row['seed'] : null,
+            ];
+        }
+
+        return $mapped;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $standings
+     * @return array<int, array<string, mixed>>
+     */
+    private function mapEliminationStandings(array $standings): array
+    {
+        $mapped = [];
+
+        foreach ($standings as $row) {
+            $mapped[] = [
+                'rank' => isset($row['rank']) ? (int) $row['rank'] : null,
+                'participant_id' => (int) $row['participant_id'],
+                'participant' => $this->serializeParticipant(isset($row['participant']) ? $row['participant'] : null),
+                'participant_name' => isset($row['participant_name']) ? (string) $row['participant_name'] : null,
+                'wins' => (int) ($row['wins'] ?? 0),
+                'losses' => (int) ($row['losses'] ?? 0),
+                'draws' => (int) ($row['draws'] ?? 0),
+                'match_history' => isset($row['match_history']) ? (string) $row['match_history'] : '-',
+                'status' => (string) ($row['status'] ?? 'active'),
+                'score' => (float) ($row['score'] ?? 0),
             ];
         }
 

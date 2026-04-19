@@ -13,15 +13,29 @@ class EliminationStandingsService
     /**
      * @return array<int, array<string, mixed>>
      */
-    public function buildStandings(Tournament $tournament): array
+    public function buildStandings(Tournament $tournament, ?array $participantIds = null, ?array $roundIds = null): array
     {
         $tournament->loadMissing('format');
+
+        $participantIds = $participantIds !== null
+            ? array_values(array_unique(array_filter(array_map('intval', $participantIds), static fn (int $id): bool => $id > 0)))
+            : null;
+        $roundIds = $roundIds !== null
+            ? array_values(array_unique(array_filter(array_map('intval', $roundIds), static fn (int $id): bool => $id > 0)))
+            : null;
+
+        if (($participantIds !== null && $participantIds === []) || ($roundIds !== null && $roundIds === [])) {
+            return [];
+        }
 
         /** @var Collection<int, TournamentPlayer> $participants */
         $participants = TournamentPlayer::query()
             ->with('playerProfile')
             ->where('tournament_id', $tournament->id)
             ->where('column_num', 1)
+            ->when($participantIds !== null, function ($query) use ($participantIds): void {
+                $query->whereIn('id', $participantIds);
+            })
             ->get()
             ->keyBy('id');
 
@@ -34,6 +48,9 @@ class EliminationStandingsService
             ->with('round')
             ->where('tournament_id', $tournament->id)
             ->where('status', 'completed')
+            ->when($roundIds !== null, function ($query) use ($roundIds): void {
+                $query->whereIn('round_id', $roundIds);
+            })
             ->orderBy('round_id')
             ->orderBy('match_number')
             ->orderBy('id')
@@ -44,6 +61,9 @@ class EliminationStandingsService
         /** @var Collection<int, TournamentResult> $placements */
         $placements = TournamentResult::query()
             ->where('tournament_id', $tournament->id)
+            ->when($participantIds !== null, function ($query) use ($participantIds): void {
+                $query->whereIn('participant_id', $participantIds);
+            })
             ->get()
             ->keyBy('participant_id');
 
@@ -443,8 +463,9 @@ class EliminationStandingsService
         return [
             'rank' => $rank,
             'participant_id' => (int) $participant->id,
-            'participant_name' => data_get($participant, 'user.blader_name', '-'),
-            'challonge_user' => data_get($participant, 'user.blader_name', '-'),
+            'participant' => $participant,
+            'participant_name' => data_get($participant, 'playerProfile.blader_name', '-'),
+            'challonge_user' => data_get($participant, 'playerProfile.blader_name', '-'),
             'match_history' => $isInactive ? '-' : $history,
             'wins' => $isInactive ? 0 : (int) ($stats['wins'] ?? 0),
             'losses' => $isInactive ? 0 : (int) ($stats['losses'] ?? 0),

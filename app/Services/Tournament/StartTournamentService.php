@@ -16,6 +16,7 @@ class StartTournamentService
     public function __construct(
         private readonly GenerateSwissRoundService $generateSwissRoundService,
         private readonly EliminationBracketService $eliminationBracketService,
+        private readonly AutoAssignTournamentStationsService $autoAssignTournamentStationsService,
     ) {}
 
     /**
@@ -104,6 +105,23 @@ class StartTournamentService
                         'format' => ["Unsupported tournament format [{$formatKey}] for start generation."],
                     ]),
                 };
+
+            $this->autoAssignTournamentStationsService->handle($lockedTournament);
+
+            $generatedMatchIds = $generated['matches']
+                ->pluck('id')
+                ->map(static fn (mixed $id): int => (int) $id)
+                ->all();
+
+            $generated['matches'] = $generatedMatchIds === []
+                ? new EloquentCollection
+                : TournamentMatch::query()
+                    ->whereIn('id', $generatedMatchIds)
+                    ->orderBy('round_id')
+                    ->orderBy('match_number')
+                    ->orderBy('id')
+                    ->with(['round', 'station', 'participant1', 'participant2', 'winnerPlayer'])
+                    ->get();
 
             $lockedTournament->load([
                 'organizerUser',

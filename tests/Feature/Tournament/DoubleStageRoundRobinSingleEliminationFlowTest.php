@@ -4,6 +4,7 @@ namespace Tests\Feature\Tournament;
 
 use App\Models\Tournament;
 use App\Models\TournamentMatch;
+use App\Models\TournamentRound;
 use Laravel\Sanctum\Sanctum;
 
 /**
@@ -111,6 +112,7 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
         $standings->assertJsonPath('data.group_stage.mode', 'round_robin');
         $standings->assertJsonCount(2, 'data.group_stage.groups');
         $standings->assertJsonPath('data.finals.mode', 'single_elimination');
+        $standings->assertJsonPath('data.finals.columns.1', 'participant');
         $standings->assertJsonStructure([
             'data' => [
                 'tournament_id',
@@ -119,6 +121,39 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
                 'finals' => ['mode', 'columns', 'standings'],
             ],
         ]);
+
+        $finalsRoundIds = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereNull('group_number')
+            ->where('bracket_type', 'single_elimination')
+            ->pluck('id');
+
+        $expectedFinalistIds = TournamentMatch::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereIn('round_id', $finalsRoundIds)
+            ->get(['participant1_id', 'participant2_id'])
+            ->flatMap(static fn (TournamentMatch $match): array => array_values(array_filter([
+                $match->participant1_id !== null ? (int) $match->participant1_id : null,
+                $match->participant2_id !== null ? (int) $match->participant2_id : null,
+            ])))
+            ->unique()
+            ->values()
+            ->all();
+
+        $finalsStandings = collect($standings->json('data.finals.standings'));
+
+        $this->assertCount(count($expectedFinalistIds), $finalsStandings);
+        $this->assertEqualsCanonicalizing(
+            $expectedFinalistIds,
+            $finalsStandings
+                ->pluck('participant_id')
+                ->map(static fn (mixed $id): int => (int) $id)
+                ->all()
+        );
+        $this->assertTrue($finalsStandings->every(
+            static fn (array $row): bool => is_array($row['participant'] ?? null)
+                && filled($row['participant']['blader_name'] ?? null)
+        ));
     }
 
     /**

@@ -8,6 +8,7 @@ use App\Http\Resources\Api\V1\TournamentMatchResource;
 use App\Http\Resources\Api\V1\TournamentResource;
 use App\Http\Resources\Api\V1\TournamentRoundResource;
 use App\Models\Tournament;
+use App\Services\Tournament\CompleteTournamentService;
 use App\Services\Tournament\GenerateDoubleStageFinalsService;
 use App\Services\Tournament\GenerateSwissRoundService;
 use App\Services\Tournament\StartTournamentService;
@@ -23,6 +24,7 @@ class TournamentBracketGenerationController extends Controller
         private readonly GenerateDoubleStageFinalsService $generateDoubleStageFinalsService,
         private readonly StartTournamentService $startTournamentService,
         private readonly UpdateTournamentSwissRoundsService $updateTournamentSwissRoundsService,
+        private readonly CompleteTournamentService $completeTournamentService,
     ) {}
 
     public function start(Request $request, Tournament $tournament): JsonResponse
@@ -83,6 +85,15 @@ class TournamentBracketGenerationController extends Controller
                 'meta' => $generated['meta'],
             ],
         ], Response::HTTP_CREATED);
+    }
+
+    public function end(Request $request, Tournament $tournament): TournamentResource
+    {
+        $this->ensureOrganizer($request, $tournament);
+
+        $completed = $this->completeTournamentService->handle($tournament);
+
+        return new TournamentResource($completed);
     }
 
     private function ensureOrganizer(Request $request, Tournament $tournament): void

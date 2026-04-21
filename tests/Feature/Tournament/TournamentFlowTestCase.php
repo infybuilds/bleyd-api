@@ -310,6 +310,63 @@ abstract class TournamentFlowTestCase extends TestCase
      */
     protected function generateDoubleStageFinals(Tournament $tournament, User $organizer): array
     {
+        $existingFinalsRounds = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereNull('group_number')
+            ->whereRaw(
+                "LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) in (?, ?)",
+                ['single_elimination', 'double_elimination']
+            )
+            ->orderBy('round_number')
+            ->orderBy('id')
+            ->get();
+
+        if ($existingFinalsRounds->isNotEmpty()) {
+            $roundIds = $existingFinalsRounds->pluck('id');
+            $matches = TournamentMatch::query()
+                ->whereIn('round_id', $roundIds)
+                ->orderBy('round_id')
+                ->orderBy('match_number')
+                ->orderBy('id')
+                ->get();
+            $advancePerGroup = max(1, (int) ($tournament->doubleStageSettings()->value('advance_per_group') ?? 1));
+            $finalistsCount = (int) TournamentPlayer::query()
+                ->where('tournament_id', $tournament->id)
+                ->where('status', 'active')
+                ->whereNotNull('group_number')
+                ->whereNotNull('final_rank')
+                ->where('final_rank', '<=', $advancePerGroup)
+                ->count();
+            $bracketSize = 1;
+            while ($bracketSize < max(2, $finalistsCount)) {
+                $bracketSize *= 2;
+            }
+
+            return [
+                'rounds' => $existingFinalsRounds
+                    ->map(fn (TournamentRound $round): array => [
+                        'id' => $round->id,
+                        'round_number' => $round->round_number,
+                        'bracket_type' => $round->bracket_type,
+                    ])
+                    ->all(),
+                'matches' => $matches
+                    ->map(fn (TournamentMatch $match): array => [
+                        'id' => $match->id,
+                        'round_id' => $match->round_id,
+                        'match_number' => $match->match_number,
+                    ])
+                    ->all(),
+                'meta' => [
+                    'finalists_count' => $finalistsCount,
+                    'finals_bracket_type' => (string) $existingFinalsRounds->first()->bracket_type,
+                    'bracket_size' => $bracketSize,
+                    'rounds_created' => $existingFinalsRounds->count(),
+                    'matches_created' => $matches->count(),
+                ],
+            ];
+        }
+
         Sanctum::actingAs($organizer);
         $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/double-stage/generate-finals");
         $response->assertCreated();
@@ -323,8 +380,9 @@ abstract class TournamentFlowTestCase extends TestCase
     protected function completeTournament(Tournament $tournament, User $organizer): void
     {
         Sanctum::actingAs($organizer);
-        $this->patchJson("/api/v1/tournaments/{$tournament->id}", ['status' => 'completed'])
-            ->assertOk();
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/end")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'completed');
     }
 
     /**

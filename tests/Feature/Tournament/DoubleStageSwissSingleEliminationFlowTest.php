@@ -49,6 +49,12 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
             $organizer
         );
 
+        $this->assertDatabaseHas('tournament_rounds', [
+            'tournament_id' => $tournament->id,
+            'group_number' => null,
+            'bracket_type' => 'single_elimination',
+        ]);
+
         $finalsData = $this->generateDoubleStageFinals($tournament, $organizer);
 
         $this->assertSame('single_elimination', $finalsData['meta']['finals_bracket_type']);

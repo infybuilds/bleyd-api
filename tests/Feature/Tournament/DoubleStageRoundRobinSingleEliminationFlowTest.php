@@ -82,7 +82,12 @@ class DoubleStageRoundRobinSingleEliminationFlowTest extends TournamentFlowTestC
         $this->reportAllMatchesInRound($tournament, $group1Round, $organizer);
         $this->reportAllMatchesInRound($tournament, $group2Round, $organizer);
 
-        // Generate finals
+        $this->assertDatabaseHas('tournament_rounds', [
+            'tournament_id' => $tournament->id,
+            'group_number' => null,
+            'bracket_type' => 'single_elimination',
+        ]);
+
         $finalsData = $this->generateDoubleStageFinals($tournament, $organizer);
 
         $this->assertSame('single_elimination', $finalsData['meta']['finals_bracket_type']);

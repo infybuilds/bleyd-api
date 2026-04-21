@@ -3,6 +3,7 @@
 namespace App\Services\Tournament;
 
 use App\Models\Tournament;
+use App\Models\TournamentRound;
 use App\Models\TournamentSwissSetting;
 
 class SwissRoundsConfigService
@@ -12,7 +13,8 @@ class SwissRoundsConfigService
      *     total_rounds: int,
      *     initial_total_rounds: int,
      *     minimum_total_rounds: int,
-     *     maximum_total_rounds: int
+     *     maximum_total_rounds: int,
+     *     locked_minimum_total_rounds: int
      * }
      */
     public function resolve(Tournament $tournament, ?TournamentSwissSetting $settings = null): array
@@ -33,13 +35,33 @@ class SwissRoundsConfigService
             ?? $this->sanitizePositiveInt($resolvedSettings?->total_rounds)
             ?? $minimumTotalRounds;
         $totalRounds = $this->sanitizePositiveInt($resolvedSettings?->total_rounds) ?? $initialTotalRounds;
+        $highestScoredRound = $this->resolveHighestScoredRoundNumber($tournament);
+
+        // Must always be strictly above the highest round that has a score entered,
+        // and never below the initial baseline.
+        $lockedMinimumTotalRounds = max($initialTotalRounds, $highestScoredRound + 1);
 
         return [
             'total_rounds' => $totalRounds,
             'initial_total_rounds' => $initialTotalRounds,
             'minimum_total_rounds' => $minimumTotalRounds,
             'maximum_total_rounds' => $initialTotalRounds + 5,
+            'locked_minimum_total_rounds' => $lockedMinimumTotalRounds,
         ];
+    }
+
+    private function resolveHighestScoredRoundNumber(Tournament $tournament): int
+    {
+        return (int) TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereRaw("LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?", ['swiss'])
+            ->whereHas('matches', function ($query): void {
+                $query->where(function ($inner): void {
+                    $inner->whereNotNull('participant1_score')
+                        ->orWhereNotNull('participant2_score');
+                });
+            })
+            ->max('round_number') ?? 0;
     }
 
     private function resolveMinimumTotalRounds(Tournament $tournament): int

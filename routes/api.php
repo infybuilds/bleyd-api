@@ -191,6 +191,7 @@ Route::prefix('v1')->group(function (): void {
             '/tournaments/{tournament}/bracket/double-stage/generate-finals',
             [TournamentBracketGenerationController::class, 'generateDoubleStageFinals']
         );
+        Route::post('/tournaments/{tournament}/end', [TournamentBracketGenerationController::class, 'end']);
     });
 });
 

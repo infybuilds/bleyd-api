@@ -3,7 +3,6 @@
 namespace App\Services\Tournament;
 
 use App\Models\Tournament;
-use App\Models\TournamentRound;
 use App\Models\TournamentSwissSetting;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -19,13 +18,19 @@ class UpdateTournamentSwissRoundsService
         return DB::transaction(function () use ($tournament, $requestedTotalRounds): Tournament {
             $lockedTournament = Tournament::query()
                 ->whereKey($tournament->id)
-                ->with(['format', 'swissSettings'])
+                ->with(['format', 'type', 'swissSettings', 'doubleStageSettings.groupStageFormat'])
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if ($this->resolveTournamentFormatKey($lockedTournament) !== 'swiss') {
+            $formatKey = $this->resolveTournamentFormatKey($lockedTournament);
+            $typeKey = $this->resolveTournamentTypeKey($lockedTournament);
+            $groupStageFormatKey = $this->resolveDoubleStageGroupStageFormatKey($lockedTournament);
+            $isSwissEditable = $formatKey === 'swiss'
+                || ($typeKey === 'double_stage' && $groupStageFormatKey === 'swiss');
+
+            if (! $isSwissEditable) {
                 throw ValidationException::withMessages([
-                    'format' => ['Swiss round editing is only available for swiss tournaments.'],
+                    'format' => ['Swiss round editing is only available for swiss tournaments and double-stage tournaments with a swiss group stage.'],
                 ]);
             }
 
@@ -34,18 +39,14 @@ class UpdateTournamentSwissRoundsService
                 ->lockForUpdate()
                 ->first();
             $config = $this->swissRoundsConfigService->resolve($lockedTournament, $settings);
-            $highestExistingRound = $this->resolveHighestSwissRoundNumber($lockedTournament);
 
-            if ($requestedTotalRounds < $config['total_rounds']) {
-                if ($requestedTotalRounds < $highestExistingRound) {
-                    throw ValidationException::withMessages([
-                        'total_rounds' => ["Swiss rounds cannot be reduced below round {$highestExistingRound} because that round already exists."],
-                    ]);
-                }
-
-                throw ValidationException::withMessages([
-                    'total_rounds' => ['Swiss rounds can only be increased after the tournament is configured.'],
-                ]);
+            if ($requestedTotalRounds < $config['locked_minimum_total_rounds']) {
+                $lockedMin = $config['locked_minimum_total_rounds'];
+                $highestScored = $lockedMin - 1;
+                $message = $highestScored >= $config['initial_total_rounds']
+                    ? "Round count cannot be set to {$requestedTotalRounds} - scores have already been entered up to round {$highestScored}. The total must be greater than {$highestScored}."
+                    : "Round count cannot be reduced below the baseline of {$lockedMin}.";
+                throw ValidationException::withMessages(['total_rounds' => [$message]]);
             }
 
             if ($requestedTotalRounds > $config['maximum_total_rounds']) {
@@ -67,19 +68,20 @@ class UpdateTournamentSwissRoundsService
                 ]
             );
 
-            $lockedTournament->load(['organizerUser', 'category', 'type', 'format', 'registration', 'swissSettings', 'city']);
+            $lockedTournament->load([
+                'organizerUser',
+                'category',
+                'type',
+                'format',
+                'registration',
+                'swissSettings',
+                'doubleStageSettings.groupStageFormat',
+                'city',
+            ]);
             $lockedTournament->loadCount('players');
 
             return $lockedTournament;
         });
-    }
-
-    private function resolveHighestSwissRoundNumber(Tournament $tournament): int
-    {
-        return (int) TournamentRound::query()
-            ->where('tournament_id', $tournament->id)
-            ->whereRaw("LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?", ['swiss'])
-            ->max('round_number');
     }
 
     private function resolveTournamentFormatKey(Tournament $tournament): ?string
@@ -91,6 +93,33 @@ class UpdateTournamentSwissRoundsService
         $name = $tournament->format()->value('name');
 
         return $this->normalizeFormatKey(is_string($name) ? $name : null);
+    }
+
+    private function resolveTournamentTypeKey(Tournament $tournament): ?string
+    {
+        if ($tournament->relationLoaded('type')) {
+            return $this->normalizeFormatKey($tournament->type?->name);
+        }
+
+        $name = $tournament->type()->value('name');
+
+        return $this->normalizeFormatKey(is_string($name) ? $name : null);
+    }
+
+    private function resolveDoubleStageGroupStageFormatKey(Tournament $tournament): ?string
+    {
+        if ($tournament->relationLoaded('doubleStageSettings') && $tournament->doubleStageSettings) {
+            $settings = $tournament->doubleStageSettings;
+            $groupStageFormat = $settings->relationLoaded('groupStageFormat')
+                ? $settings->groupStageFormat
+                : $settings->groupStageFormat()->first();
+
+            return $this->normalizeFormatKey($groupStageFormat?->name);
+        }
+
+        $settings = $tournament->doubleStageSettings()->with('groupStageFormat')->first();
+
+        return $this->normalizeFormatKey($settings?->groupStageFormat?->name);
     }
 
     private function normalizeFormatKey(?string $value): ?string

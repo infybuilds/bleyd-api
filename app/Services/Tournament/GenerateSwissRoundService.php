@@ -28,9 +28,9 @@ class GenerateSwissRoundService
     public function handle(Tournament $tournament): array
     {
         $tournamentFormat = $this->resolveTournamentFormatKey($tournament);
-        if ($tournamentFormat !== 'swiss') {
+        if ($tournamentFormat !== 'swiss' && $tournamentFormat !== 'double_stage') {
             throw ValidationException::withMessages([
-                'format' => ['Swiss round generation is only available for swiss tournaments.'],
+                'format' => ['Swiss round generation is only available for swiss and double stage tournaments.'],
             ]);
         }
 
@@ -113,7 +113,7 @@ class GenerateSwissRoundService
                 'bracket_type' => 'swiss',
             ]);
 
-            $createdMatches = new EloquentCollection();
+            $createdMatches = new EloquentCollection;
             $matchNumber = 1;
 
             foreach ($pairings as [$participant1Id, $participant2Id]) {

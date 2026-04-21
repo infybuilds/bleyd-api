@@ -100,6 +100,7 @@ class TournamentResource extends JsonResource
                     'initial_total_rounds' => $swissConfig['initial_total_rounds'],
                     'minimum_total_rounds' => $swissConfig['minimum_total_rounds'],
                     'maximum_total_rounds' => $swissConfig['maximum_total_rounds'],
+                    'locked_minimum_total_rounds' => $swissConfig['locked_minimum_total_rounds'],
                 ]
             ),
             'double_stage_settings' => $this->when(
@@ -210,6 +211,7 @@ class TournamentResource extends JsonResource
         if ($this->relationLoaded('format')) {
             $formatName = is_string($this->format?->name) ? strtolower(trim($this->format->name)) : null;
 
+            // Only expose for pure swiss without settings; double_stage only when settings actually exist
             return $formatName === 'swiss';
         }
 

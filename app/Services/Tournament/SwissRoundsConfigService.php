@@ -3,7 +3,6 @@
 namespace App\Services\Tournament;
 
 use App\Models\Tournament;
-use App\Models\TournamentPlayer;
 use App\Models\TournamentRound;
 use App\Models\TournamentSwissSetting;
 
@@ -32,19 +31,11 @@ class SwissRoundsConfigService
         }
 
         $isDoubleStageSwiss = $this->isDoubleStageSwissTournament($tournament);
-        $minimumTotalRounds = $this->resolveMinimumTotalRounds($tournament, $isDoubleStageSwiss);
-        $initialTotalRounds = $isDoubleStageSwiss
-            ? $minimumTotalRounds
-            : (
-                $this->sanitizePositiveInt($resolvedSettings?->initial_total_rounds)
-                ?? $this->sanitizePositiveInt($resolvedSettings?->total_rounds)
-                ?? $minimumTotalRounds
-            );
-        $maximumTotalRounds = $this->resolveMaximumTotalRounds(
-            tournament: $tournament,
-            initialTotalRounds: $initialTotalRounds,
-            isDoubleStageSwiss: $isDoubleStageSwiss,
-        );
+        $minimumTotalRounds = $this->resolveMinimumTotalRounds($tournament);
+        $initialTotalRounds = $this->sanitizePositiveInt($resolvedSettings?->initial_total_rounds)
+            ?? $this->sanitizePositiveInt($resolvedSettings?->total_rounds)
+            ?? $minimumTotalRounds;
+        $maximumTotalRounds = $initialTotalRounds + 5;
 
         $totalRounds = $this->sanitizePositiveInt($resolvedSettings?->total_rounds) ?? $initialTotalRounds;
         if ($isDoubleStageSwiss) {
@@ -97,117 +88,9 @@ class SwissRoundsConfigService
             ->max('round_number') ?? 0;
     }
 
-    private function resolveMinimumTotalRounds(Tournament $tournament, bool $isDoubleStageSwiss): int
+    private function resolveMinimumTotalRounds(Tournament $tournament): int
     {
-        if ($isDoubleStageSwiss) {
-            $groupPlayerCounts = $this->resolveDoubleStageSwissGroupPlayerCounts($tournament);
-            if ($groupPlayerCounts !== []) {
-                return max(array_map(
-                    fn (int $count): int => $this->minimumRoundsForPlayerCount($count),
-                    $groupPlayerCounts
-                ));
-            }
-        }
-
         return $this->minimumRoundsForPlayerCount($this->resolveReferencePlayerCount($tournament));
-    }
-
-    private function resolveMaximumTotalRounds(
-        Tournament $tournament,
-        int $initialTotalRounds,
-        bool $isDoubleStageSwiss,
-    ): int {
-        if ($isDoubleStageSwiss) {
-            $groupPlayerCounts = $this->resolveDoubleStageSwissGroupPlayerCounts($tournament);
-            if ($groupPlayerCounts !== []) {
-                return min(array_map(
-                    fn (int $count): int => $this->minimumRoundsForPlayerCount($count) + 5,
-                    $groupPlayerCounts
-                ));
-            }
-        }
-
-        return $initialTotalRounds + 5;
-    }
-
-    /**
-     * @return array<int, int>
-     */
-    private function resolveDoubleStageSwissGroupPlayerCounts(Tournament $tournament): array
-    {
-        $actualGroupCounts = TournamentPlayer::query()
-            ->where('tournament_id', $tournament->id)
-            ->where('status', 'active')
-            ->whereNotNull('group_number')
-            ->selectRaw('group_number, COUNT(*) as player_count')
-            ->groupBy('group_number')
-            ->orderBy('group_number')
-            ->pluck('player_count')
-            ->map(static fn (mixed $count): int => (int) $count)
-            ->filter(static fn (int $count): bool => $count >= 2)
-            ->values()
-            ->all();
-
-        if ($actualGroupCounts !== []) {
-            return $actualGroupCounts;
-        }
-
-        $groupSize = $this->resolveDoubleStageGroupSize($tournament);
-        if ($groupSize === null) {
-            return [];
-        }
-
-        return $this->projectDoubleStageGroupCounts(
-            playerCount: $this->resolveReferencePlayerCount($tournament),
-            groupSize: $groupSize,
-        );
-    }
-
-    /**
-     * Mirror StartTournamentService::buildDoubleStageGroups so Swiss round
-     * limits match the actual group distribution that will be generated.
-     *
-     * @return array<int, int>
-     */
-    private function projectDoubleStageGroupCounts(int $playerCount, int $groupSize): array
-    {
-        if ($playerCount < 2 || $groupSize < 2) {
-            return [];
-        }
-
-        $maxGroupCountWithoutSingletons = max(1, intdiv($playerCount, 2));
-        $preferredGroupCount = (int) ceil($playerCount / $groupSize);
-        $groupCount = max(1, min($preferredGroupCount, $maxGroupCountWithoutSingletons));
-        $groups = array_fill(1, $groupCount, 0);
-        $groupIndex = 0;
-        $direction = 1;
-
-        for ($player = 0; $player < $playerCount; $player++) {
-            $groupNumber = $groupIndex + 1;
-            $groups[$groupNumber]++;
-
-            if ($groupCount === 1) {
-                continue;
-            }
-
-            if ($direction === 1) {
-                if ($groupIndex === $groupCount - 1) {
-                    $direction = -1;
-                } else {
-                    $groupIndex++;
-                }
-
-                continue;
-            }
-
-            if ($groupIndex === 0) {
-                $direction = 1;
-            } else {
-                $groupIndex--;
-            }
-        }
-
-        return array_values(array_filter($groups, static fn (int $count): bool => $count >= 2));
     }
 
     private function resolveReferencePlayerCount(Tournament $tournament): int
@@ -241,19 +124,6 @@ class SwissRoundsConfigService
     private function minimumRoundsForPlayerCount(int $playerCount): int
     {
         return max(1, (int) ceil(log(max(2, $playerCount), 2)));
-    }
-
-    private function resolveDoubleStageGroupSize(Tournament $tournament): ?int
-    {
-        $groupSize = null;
-
-        if ($tournament->relationLoaded('doubleStageSettings') && $tournament->doubleStageSettings) {
-            $groupSize = $tournament->doubleStageSettings->group_size;
-        } else {
-            $groupSize = $tournament->doubleStageSettings()->value('group_size');
-        }
-
-        return $this->sanitizePositiveInt($groupSize);
     }
 
     private function isDoubleStageSwissTournament(Tournament $tournament): bool

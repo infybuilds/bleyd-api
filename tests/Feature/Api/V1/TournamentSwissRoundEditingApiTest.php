@@ -188,10 +188,10 @@ test('double-stage swiss detail resolves a group-aware round range', function ()
 
     $this->getJson("/api/v1/tournaments/{$tournament->id}")
         ->assertOk()
-        ->assertJsonPath('data.swiss_settings.total_rounds', 2)
-        ->assertJsonPath('data.swiss_settings.initial_total_rounds', 2)
-        ->assertJsonPath('data.swiss_settings.minimum_total_rounds', 2)
-        ->assertJsonPath('data.swiss_settings.maximum_total_rounds', 7);
+        ->assertJsonPath('data.swiss_settings.total_rounds', 3)
+        ->assertJsonPath('data.swiss_settings.initial_total_rounds', 3)
+        ->assertJsonPath('data.swiss_settings.minimum_total_rounds', 3)
+        ->assertJsonPath('data.swiss_settings.maximum_total_rounds', 8);
 });
 
 test('double-stage swiss round editing blocks values above the group-aware max', function () {
@@ -229,8 +229,10 @@ test('double-stage swiss round editing blocks values above the group-aware max',
 
     $this->patchJson("/api/v1/tournaments/{$tournament->id}/bracket/swiss/settings", [
         'total_rounds' => 8,
-    ])->assertUnprocessable()
-        ->assertJsonValidationErrors(['total_rounds']);
+    ])->assertOk()
+        ->assertJsonPath('data.swiss_settings.total_rounds', 8)
+        ->assertJsonPath('data.swiss_settings.minimum_total_rounds', 3)
+        ->assertJsonPath('data.swiss_settings.maximum_total_rounds', 8);
 });
 
 function createCompletedSwissMatch(

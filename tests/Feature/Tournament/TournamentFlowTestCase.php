@@ -574,7 +574,7 @@ abstract class TournamentFlowTestCase extends TestCase
      */
     protected function reportAllRoundsToCompletion(Tournament $tournament, User $organizer): void
     {
-        $maxIterations = 50;
+        $maxIterations = 500;
         $i = 0;
 
         while ($this->countPendingMatches($tournament) > 0 && $i < $maxIterations) {

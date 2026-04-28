@@ -8,6 +8,7 @@ use App\Models\TournamentFormat;
 use App\Models\TournamentMatch;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentRound;
+use App\Models\TournamentSwissSetting;
 use App\Models\TournamentType;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -328,6 +329,171 @@ class TournamentBracketGenerationApiTest extends TestCase
         sort($participantIds);
 
         $expected = [(int) $group1Rank1->id, (int) $group2Rank1->id];
+        sort($expected);
+
+        $this->assertSame($expected, $participantIds);
+    }
+
+    public function test_double_stage_finals_generation_allows_early_finish_when_no_more_swiss_pairings_exist(): void
+    {
+        $organizer = User::factory()->create();
+        $users = User::factory()->count(7)->create();
+
+        $single = TournamentFormat::query()->create(['name' => 'single_elimination']);
+        $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+        $doubleStage = TournamentType::query()->create(['name' => 'double_stage']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'type_id' => $doubleStage->id,
+            'format_id' => $single->id,
+            'title' => 'Double Stage Swiss Exhausted Pairings Cup',
+            'status' => 'ongoing',
+        ]);
+
+        TournamentDoubleStageSetting::query()->create([
+            'tournament_id' => $tournament->id,
+            'group_size' => 4,
+            'advance_per_group' => 1,
+            'group_stage_format_id' => $swiss->id,
+        ]);
+
+        TournamentSwissSetting::query()->create([
+            'tournament_id' => $tournament->id,
+            'points_match_win' => 1.0,
+            'points_match_tie' => 0.5,
+            'points_game_win' => 0.0,
+            'points_game_tie' => 0.0,
+            'points_bye' => 1.0,
+            'total_rounds' => 4,
+            'initial_total_rounds' => 3,
+        ]);
+
+        $group1A = $this->createPlayer($tournament, $users[0], groupNumber: 1, finalRank: 1, score: 6, wins: 2);
+        $group1B = $this->createPlayer($tournament, $users[1], groupNumber: 1, finalRank: 2, score: 4, wins: 1);
+        $group1C = $this->createPlayer($tournament, $users[2], groupNumber: 1, finalRank: 3, score: 2, wins: 0);
+        $group2A = $this->createPlayer($tournament, $users[3], groupNumber: 2, finalRank: 1, score: 7, wins: 3);
+        $group2B = $this->createPlayer($tournament, $users[4], groupNumber: 2, finalRank: 2, score: 5, wins: 2);
+        $group2C = $this->createPlayer($tournament, $users[5], groupNumber: 2, finalRank: 3, score: 3, wins: 1);
+        $group2D = $this->createPlayer($tournament, $users[6], groupNumber: 2, finalRank: 4, score: 1, wins: 0);
+
+        $group1Round1 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 1,
+            'group_name' => 'Group 1',
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => 1,
+        ]);
+        $group2Round1 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 1,
+            'group_name' => 'Group 2',
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => 2,
+        ]);
+        $group1Round2 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 2,
+            'group_name' => 'Group 1',
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => 1,
+        ]);
+        $group2Round2 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 3,
+            'group_name' => 'Group 2',
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => 2,
+        ]);
+        $group1Round3 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 4,
+            'group_name' => 'Group 1',
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => 1,
+        ]);
+        $group2Round3 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 5,
+            'group_name' => 'Group 2',
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => 2,
+        ]);
+
+        $this->createCompletedSwissMatch($tournament, $group1Round1, (int) $group1A->id, (int) $group1B->id);
+        TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $group1Round1->id,
+            'participant1_id' => $group1C->id,
+            'participant2_id' => null,
+            'winner_player_id' => $group1C->id,
+            'result' => 'bye',
+            'is_bye' => true,
+            'match_number' => 2,
+            'status' => 'completed',
+            'finished_at' => now(),
+        ]);
+        $this->createCompletedSwissMatch($tournament, $group1Round2, (int) $group1A->id, (int) $group1C->id);
+        TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $group1Round2->id,
+            'participant1_id' => $group1B->id,
+            'participant2_id' => null,
+            'winner_player_id' => $group1B->id,
+            'result' => 'bye',
+            'is_bye' => true,
+            'match_number' => 2,
+            'status' => 'completed',
+            'finished_at' => now(),
+        ]);
+        $this->createCompletedSwissMatch($tournament, $group1Round3, (int) $group1B->id, (int) $group1C->id);
+        TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $group1Round3->id,
+            'participant1_id' => $group1A->id,
+            'participant2_id' => null,
+            'winner_player_id' => $group1A->id,
+            'result' => 'bye',
+            'is_bye' => true,
+            'match_number' => 2,
+            'status' => 'completed',
+            'finished_at' => now(),
+        ]);
+
+        $this->createCompletedSwissMatch($tournament, $group2Round1, (int) $group2A->id, (int) $group2B->id);
+        $this->createCompletedSwissMatch($tournament, $group2Round1, (int) $group2C->id, (int) $group2D->id);
+        $this->createCompletedSwissMatch($tournament, $group2Round2, (int) $group2A->id, (int) $group2C->id);
+        $this->createCompletedSwissMatch($tournament, $group2Round2, (int) $group2B->id, (int) $group2D->id);
+        $this->createCompletedSwissMatch($tournament, $group2Round3, (int) $group2A->id, (int) $group2D->id);
+        $this->createCompletedSwissMatch($tournament, $group2Round3, (int) $group2B->id, (int) $group2C->id);
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/double-stage/generate-finals");
+
+        $response->assertCreated()
+            ->assertJsonPath('data.rounds.0.bracket_type', 'single_elimination')
+            ->assertJsonPath('data.meta.finalists_count', 2)
+            ->assertJsonPath('data.meta.bracket_size', 2);
+
+        $finalMatch = TournamentMatch::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereHas('round', function ($query): void {
+                $query->whereNull('group_number')
+                    ->where('bracket_type', 'single_elimination');
+            })
+            ->firstOrFail();
+
+        $participantIds = [(int) $finalMatch->participant1_id, (int) $finalMatch->participant2_id];
+        sort($participantIds);
+
+        $expected = [(int) $group1A->id, (int) $group2A->id];
         sort($expected);
 
         $this->assertSame($expected, $participantIds);

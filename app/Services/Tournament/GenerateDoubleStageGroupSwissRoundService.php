@@ -210,6 +210,36 @@ class GenerateDoubleStageGroupSwissRoundService
         });
     }
 
+    public function canGenerateAnotherRoundForGroup(Tournament $tournament, int $groupNumber): bool
+    {
+        $groupPlayerIds = TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('status', 'active')
+            ->where('group_number', $groupNumber)
+            ->orderByDesc('score')
+            ->orderByDesc('wins')
+            ->orderBy('id')
+            ->pluck('id')
+            ->map(static fn (mixed $id): int => (int) $id);
+
+        if ($groupPlayerIds->count() < 2) {
+            return false;
+        }
+
+        $historicalPairs = $this->resolveGroupHistoricalPairs($tournament, $groupNumber);
+        $orderedPlayerIds = $groupPlayerIds->all();
+
+        if (count($orderedPlayerIds) % 2 === 1) {
+            $byePlayerId = $this->resolveByePlayerId($tournament, $groupNumber, collect($orderedPlayerIds));
+            $orderedPlayerIds = array_values(array_filter(
+                $orderedPlayerIds,
+                static fn (int $playerId): bool => $playerId !== $byePlayerId
+            ));
+        }
+
+        return $this->buildNonRematchPairs($orderedPlayerIds, $historicalPairs) !== null;
+    }
+
     private function roundHasIncompleteMatches(TournamentRound $round): bool
     {
         return TournamentMatch::query()

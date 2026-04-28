@@ -36,6 +36,12 @@ class UpdateTournamentSwissRoundsService
                 ]);
             }
 
+            if ($typeKey === 'double_stage' && $this->doubleStageFinalsExist($lockedTournament)) {
+                throw ValidationException::withMessages([
+                    'total_rounds' => ['Swiss rounds cannot be edited after the final stage has been generated.'],
+                ]);
+            }
+
             $settings = TournamentSwissSetting::query()
                 ->where('tournament_id', $lockedTournament->id)
                 ->lockForUpdate()
@@ -86,6 +92,15 @@ class UpdateTournamentSwissRoundsService
 
             return $lockedTournament;
         });
+    }
+
+    private function doubleStageFinalsExist(Tournament $tournament): bool
+    {
+        return TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereNull('group_number')
+            ->lockForUpdate()
+            ->exists();
     }
 
     private function cleanupTrailingEmptySwissRounds(Tournament $tournament, int $requestedTotalRounds): void

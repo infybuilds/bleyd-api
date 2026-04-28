@@ -3,6 +3,8 @@
 namespace App\Services\Tournament;
 
 use App\Models\Tournament;
+use App\Models\TournamentMatch;
+use App\Models\TournamentRound;
 use App\Models\TournamentSwissSetting;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -42,9 +44,9 @@ class UpdateTournamentSwissRoundsService
 
             if ($requestedTotalRounds < $config['locked_minimum_total_rounds']) {
                 $lockedMin = $config['locked_minimum_total_rounds'];
-                $highestScored = $lockedMin - 1;
-                $message = $highestScored >= $config['initial_total_rounds']
-                    ? "Round count cannot be set to {$requestedTotalRounds} - scores have already been entered up to round {$highestScored}. The total must be greater than {$highestScored}."
+                $highestScored = $lockedMin > $config['initial_total_rounds'] ? $lockedMin : 0;
+                $message = $highestScored > 0
+                    ? "Round count cannot be set to {$requestedTotalRounds} - scores have been entered through round {$highestScored}. The total must be at least {$highestScored}."
                     : "Round count cannot be reduced below the baseline of {$lockedMin}.";
                 throw ValidationException::withMessages(['total_rounds' => [$message]]);
             }
@@ -54,6 +56,8 @@ class UpdateTournamentSwissRoundsService
                     'total_rounds' => ["Swiss rounds cannot exceed {$config['maximum_total_rounds']} for this tournament."],
                 ]);
             }
+
+            $this->cleanupTrailingEmptySwissRounds($lockedTournament, $requestedTotalRounds);
 
             TournamentSwissSetting::query()->updateOrCreate(
                 ['tournament_id' => (int) $lockedTournament->id],
@@ -82,6 +86,38 @@ class UpdateTournamentSwissRoundsService
 
             return $lockedTournament;
         });
+    }
+
+    private function cleanupTrailingEmptySwissRounds(Tournament $tournament, int $requestedTotalRounds): void
+    {
+        $trailingRounds = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereRaw("LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?", ['swiss'])
+            ->where('round_number', '>', $requestedTotalRounds)
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($trailingRounds as $trailingRound) {
+            $hasScoredMatch = TournamentMatch::query()
+                ->where('round_id', $trailingRound->id)
+                ->where(function ($query): void {
+                    $query->whereNotNull('participant1_score')
+                        ->orWhereNotNull('participant2_score');
+                })
+                ->exists();
+
+            if ($hasScoredMatch) {
+                throw ValidationException::withMessages([
+                    'total_rounds' => ["Cannot reduce total rounds — round {$trailingRound->round_number} already has scores entered."],
+                ]);
+            }
+
+            TournamentMatch::query()
+                ->where('round_id', $trailingRound->id)
+                ->delete();
+
+            $trailingRound->delete();
+        }
     }
 
     private function resolveTournamentFormatKey(Tournament $tournament): ?string

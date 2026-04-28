@@ -44,9 +44,10 @@ class SwissRoundsConfigService
 
         $highestScoredRound = $this->resolveHighestScoredRoundNumber($tournament, $isDoubleStageSwiss);
 
-        // Must always be strictly above the highest round that has a score entered,
-        // and never below the initial baseline.
-        $lockedMinimumTotalRounds = max($initialTotalRounds, $highestScoredRound + 1);
+        // Cannot drop the total below the highest round that already has a score,
+        // and never below the initial baseline. Equality is allowed so an organizer
+        // who extended past their needs can revert to the last scored round.
+        $lockedMinimumTotalRounds = max($initialTotalRounds, $highestScoredRound);
 
         return [
             'total_rounds' => $totalRounds,

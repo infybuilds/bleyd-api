@@ -14,6 +14,10 @@ use Illuminate\Validation\ValidationException;
 
 class GenerateDoubleStageGroupSwissRoundService
 {
+    public function __construct(
+        private readonly SwissRoundsConfigService $swissRoundsConfigService,
+    ) {}
+
     /**
      * Generate the next Swiss round for every double-stage group that still has
      * rounds remaining. Intended to be called internally by the auto-advance
@@ -49,8 +53,12 @@ class GenerateDoubleStageGroupSwissRoundService
         return DB::transaction(function () use ($tournament): array {
             $lockedTournament = Tournament::query()
                 ->whereKey($tournament->id)
+                ->with(['type', 'doubleStageSettings.groupStageFormat', 'swissSettings'])
                 ->lockForUpdate()
                 ->firstOrFail();
+
+            $swissConfig = $this->swissRoundsConfigService->resolve($lockedTournament);
+            $configuredTotalRounds = $swissConfig['total_rounds'];
 
             $groupNumbers = TournamentPlayer::query()
                 ->where('tournament_id', $lockedTournament->id)
@@ -112,8 +120,7 @@ class GenerateDoubleStageGroupSwissRoundService
                     ]);
                 }
 
-                $requiredRounds = max(1, (int) ceil(log(max(2, $groupPlayerIds->count()), 2)));
-                if ($groupSwissRounds->count() >= $requiredRounds) {
+                if ($groupSwissRounds->count() >= $configuredTotalRounds) {
                     $groupsAtLimit++;
 
                     continue;
@@ -193,6 +200,7 @@ class GenerateDoubleStageGroupSwissRoundService
                 'rounds' => $createdRounds,
                 'matches' => $createdMatches,
                 'meta' => [
+                    'configured_total_rounds' => $configuredTotalRounds,
                     'groups_advanced' => $groupsAdvanced,
                     'groups_at_limit' => $groupsAtLimit,
                     'rounds_created' => $createdRounds->count(),

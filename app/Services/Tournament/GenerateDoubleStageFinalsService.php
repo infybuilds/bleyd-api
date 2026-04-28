@@ -15,6 +15,7 @@ class GenerateDoubleStageFinalsService
 {
     public function __construct(
         private readonly EliminationBracketService $eliminationBracketService,
+        private readonly SwissRoundsConfigService $swissRoundsConfigService,
     ) {}
 
     /**
@@ -219,6 +220,8 @@ class GenerateDoubleStageFinalsService
             return;
         }
 
+        $configuredTotalRounds = $this->swissRoundsConfigService->resolve($tournament)['total_rounds'];
+
         $groupNumbers = TournamentPlayer::query()
             ->where('tournament_id', $tournament->id)
             ->where('status', 'active')
@@ -239,17 +242,15 @@ class GenerateDoubleStageFinalsService
                 continue;
             }
 
-            $requiredRounds = max(1, (int) ceil(log($groupPlayerCount, 2)));
-
             $playedRounds = (int) TournamentRound::query()
                 ->where('tournament_id', $tournament->id)
                 ->where('group_number', $groupNumber)
                 ->whereRaw("LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?", ['swiss'])
                 ->count();
 
-            if ($playedRounds < $requiredRounds) {
+            if ($playedRounds < $configuredTotalRounds) {
                 throw ValidationException::withMessages([
-                    'group_stage' => ["Group {$groupNumber} has not completed all required Swiss rounds."],
+                    'group_stage' => ["Group {$groupNumber} has not completed all configured Swiss rounds."],
                 ]);
             }
         }

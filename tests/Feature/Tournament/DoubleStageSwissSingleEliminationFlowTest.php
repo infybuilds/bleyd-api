@@ -115,6 +115,63 @@ class DoubleStageSwissSingleEliminationFlowTest extends TournamentFlowTestCase
         $this->assertSame(8, $finalsData['meta']['bracket_size']);
     }
 
+    public function test_double_stage_swiss_single_elimination_honors_extended_group_round_limit(): void
+    {
+        $organizer = $this->createOrganizerWithGrant();
+        $allUsers = $this->createPlayers(8);
+
+        $tournament = $this->createDoubleStageTournament(
+            organizer: $organizer,
+            groupFormatName: 'swiss',
+            finalsFormatName: 'single_elimination',
+            groupSize: 4,
+            advancePerGroup: 2
+        );
+
+        $this->openRegistration($tournament, $organizer);
+        $allPlayers = $this->registerPlayers($tournament, $allUsers, $organizer);
+        $this->checkInPlayers($tournament, $allPlayers, $organizer);
+        $this->closeRegistration($tournament, $organizer);
+
+        Sanctum::actingAs($organizer);
+        $this->patchJson("/api/v1/tournaments/{$tournament->id}", ['status' => 'ongoing'])->assertOk();
+        $this->patchJson("/api/v1/tournaments/{$tournament->id}/bracket/swiss/settings", [
+            'total_rounds' => 3,
+        ])->assertOk()
+            ->assertJsonPath('data.swiss_settings.total_rounds', 3);
+
+        $group1Players = array_slice($allPlayers, 0, 4);
+        $group2Players = array_slice($allPlayers, 4, 4);
+
+        $this->assignGroupNumbers($tournament, $group1Players, $organizer, 1, 1);
+        $this->assignGroupNumbers($tournament, $group2Players, $organizer, 2, 1);
+
+        $this->playDoubleStageSwissGroupStageUntilLimit(
+            $tournament,
+            [1 => $group1Players, 2 => $group2Players],
+            $organizer
+        );
+
+        $roundCountsByGroup = \App\Models\TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereNotNull('group_number')
+            ->where('bracket_type', 'swiss')
+            ->selectRaw('group_number, COUNT(*) as rounds_count')
+            ->groupBy('group_number')
+            ->orderBy('group_number')
+            ->pluck('rounds_count', 'group_number')
+            ->map(static fn (mixed $count): int => (int) $count)
+            ->all();
+
+        $this->assertSame([1 => 3, 2 => 3], $roundCountsByGroup);
+
+        $this->assertDatabaseHas('tournament_rounds', [
+            'tournament_id' => $tournament->id,
+            'group_number' => null,
+            'bracket_type' => 'single_elimination',
+        ]);
+    }
+
     /**
      * Structure for 50 players: 5 groups × 10 players, advance 2 → 10 finalists.
      */

@@ -1,11 +1,13 @@
 <?php
 
 use App\Models\Tournament;
+use App\Models\TournamentDoubleStageSetting;
 use App\Models\TournamentFormat;
 use App\Models\TournamentMatch;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentRound;
 use App\Models\TournamentSwissSetting;
+use App\Models\TournamentType;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
@@ -150,6 +152,84 @@ test('swiss next round generation is blocked once the configured total has been 
 
     $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/swiss/generate-next-round")
         ->assertUnprocessable()
+        ->assertJsonValidationErrors(['total_rounds']);
+});
+
+test('double-stage swiss detail resolves a group-aware round range', function () {
+    $organizer = User::factory()->create();
+    $single = TournamentFormat::query()->create(['name' => 'single_elimination']);
+    $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+    $doubleStage = TournamentType::query()->create(['name' => 'double_stage']);
+
+    $tournament = Tournament::query()->create([
+        'organizer_user_id' => $organizer->id,
+        'type_id' => $doubleStage->id,
+        'format_id' => $single->id,
+        'title' => 'Double Stage Swiss Detail Cup',
+        'status' => 'registration_open',
+        'max_players' => 7,
+    ]);
+
+    TournamentDoubleStageSetting::query()->create([
+        'tournament_id' => $tournament->id,
+        'group_size' => 4,
+        'advance_per_group' => 1,
+        'group_stage_format_id' => $swiss->id,
+    ]);
+
+    TournamentSwissSetting::query()->create([
+        'tournament_id' => $tournament->id,
+        'points_match_win' => 1.0,
+        'points_match_tie' => 0.5,
+        'points_game_win' => 0.0,
+        'points_game_tie' => 0.0,
+        'points_bye' => 1.0,
+    ]);
+
+    $this->getJson("/api/v1/tournaments/{$tournament->id}")
+        ->assertOk()
+        ->assertJsonPath('data.swiss_settings.total_rounds', 2)
+        ->assertJsonPath('data.swiss_settings.initial_total_rounds', 2)
+        ->assertJsonPath('data.swiss_settings.minimum_total_rounds', 2)
+        ->assertJsonPath('data.swiss_settings.maximum_total_rounds', 7);
+});
+
+test('double-stage swiss round editing blocks values above the group-aware max', function () {
+    $organizer = User::factory()->create();
+    $single = TournamentFormat::query()->create(['name' => 'single_elimination']);
+    $swiss = TournamentFormat::query()->create(['name' => 'swiss']);
+    $doubleStage = TournamentType::query()->create(['name' => 'double_stage']);
+
+    $tournament = Tournament::query()->create([
+        'organizer_user_id' => $organizer->id,
+        'type_id' => $doubleStage->id,
+        'format_id' => $single->id,
+        'title' => 'Double Stage Swiss Limit Cup',
+        'status' => 'ongoing',
+        'max_players' => 7,
+    ]);
+
+    TournamentDoubleStageSetting::query()->create([
+        'tournament_id' => $tournament->id,
+        'group_size' => 4,
+        'advance_per_group' => 1,
+        'group_stage_format_id' => $swiss->id,
+    ]);
+
+    TournamentSwissSetting::query()->create([
+        'tournament_id' => $tournament->id,
+        'points_match_win' => 1.0,
+        'points_match_tie' => 0.5,
+        'points_game_win' => 0.0,
+        'points_game_tie' => 0.0,
+        'points_bye' => 1.0,
+    ]);
+
+    Sanctum::actingAs($organizer);
+
+    $this->patchJson("/api/v1/tournaments/{$tournament->id}/bracket/swiss/settings", [
+        'total_rounds' => 8,
+    ])->assertUnprocessable()
         ->assertJsonValidationErrors(['total_rounds']);
 });
 

@@ -226,6 +226,17 @@ class TournamentBracketGenerationApiTest extends TestCase
             'group_stage_format_id' => $swiss->id,
         ]);
 
+        TournamentSwissSetting::query()->create([
+            'tournament_id' => $tournament->id,
+            'points_match_win' => 1.0,
+            'points_match_tie' => 0.5,
+            'points_game_win' => 0.0,
+            'points_game_tie' => 0.0,
+            'points_bye' => 1.0,
+            'total_rounds' => 2,
+            'initial_total_rounds' => 2,
+        ]);
+
         $playerA = $this->createPlayer($tournament, $userA, groupNumber: 1, finalRank: 1);
         $playerB = $this->createPlayer($tournament, $userB, groupNumber: 1, finalRank: 2);
 
@@ -299,9 +310,27 @@ class TournamentBracketGenerationApiTest extends TestCase
             'bracket_type' => 'swiss',
             'group_number' => 2,
         ]);
+        $groupRound3 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 2,
+            'group_name' => 'Group 1',
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => 1,
+        ]);
+        $groupRound4 = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 3,
+            'group_name' => 'Group 2',
+            'bracket' => 'upper',
+            'bracket_type' => 'swiss',
+            'group_number' => 2,
+        ]);
 
         $this->createCompletedSwissMatch($tournament, $groupRound1, (int) $group1Rank1->id, (int) $group1Rank2->id);
         $this->createCompletedSwissMatch($tournament, $groupRound2, (int) $group2Rank1->id, (int) $group2Rank2->id);
+        $this->createCompletedSwissMatch($tournament, $groupRound3, (int) $group1Rank1->id, (int) $group1Rank2->id);
+        $this->createCompletedSwissMatch($tournament, $groupRound4, (int) $group2Rank1->id, (int) $group2Rank2->id);
 
         Sanctum::actingAs($organizer);
 
@@ -309,7 +338,7 @@ class TournamentBracketGenerationApiTest extends TestCase
 
         $response->assertCreated()
             ->assertJsonPath('data.rounds.0.bracket_type', 'single_elimination')
-            ->assertJsonPath('data.rounds.0.round_number', 2)
+            ->assertJsonPath('data.rounds.0.round_number', 4)
             ->assertJsonPath('data.meta.finals_bracket_type', 'single_elimination')
             ->assertJsonPath('data.meta.finalists_count', 2)
             ->assertJsonPath('data.meta.bracket_size', 2);
@@ -334,7 +363,7 @@ class TournamentBracketGenerationApiTest extends TestCase
         $this->assertSame($expected, $participantIds);
     }
 
-    public function test_double_stage_finals_generation_allows_early_finish_when_no_more_swiss_pairings_exist(): void
+    public function test_double_stage_group_swiss_generation_uses_rematches_to_reach_configured_round_limit(): void
     {
         $organizer = User::factory()->create();
         $users = User::factory()->count(7)->create();
@@ -475,28 +504,81 @@ class TournamentBracketGenerationApiTest extends TestCase
 
         Sanctum::actingAs($organizer);
 
-        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/double-stage/generate-finals");
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/double-stage/generate-finals")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['group_stage']);
 
-        $response->assertCreated()
-            ->assertJsonPath('data.rounds.0.bracket_type', 'single_elimination')
-            ->assertJsonPath('data.meta.finalists_count', 2)
-            ->assertJsonPath('data.meta.bracket_size', 2);
+        $generated = app(\App\Services\Tournament\GenerateDoubleStageGroupSwissRoundService::class)
+            ->handle($tournament->fresh(['type', 'doubleStageSettings.groupStageFormat', 'swissSettings']));
 
-        $finalMatch = TournamentMatch::query()
+        $this->assertSame(2, $generated['meta']['groups_advanced']);
+        $this->assertSame(2, $generated['meta']['groups_using_rematch_fallback']);
+
+        $roundCountsByGroup = TournamentRound::query()
             ->where('tournament_id', $tournament->id)
-            ->whereHas('round', function ($query): void {
-                $query->whereNull('group_number')
-                    ->where('bracket_type', 'single_elimination');
-            })
+            ->whereNotNull('group_number')
+            ->where('bracket_type', 'swiss')
+            ->selectRaw('group_number, COUNT(*) as rounds_count')
+            ->groupBy('group_number')
+            ->orderBy('group_number')
+            ->pluck('rounds_count', 'group_number')
+            ->map(static fn (mixed $count): int => (int) $count)
+            ->all();
+
+        $this->assertSame([1 => 4, 2 => 4], $roundCountsByGroup);
+
+        $group1Round4 = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('group_number', 1)
+            ->where('bracket_type', 'swiss')
+            ->orderByDesc('round_number')
+            ->orderByDesc('id')
+            ->firstOrFail();
+        $group2Round4 = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('group_number', 2)
+            ->where('bracket_type', 'swiss')
+            ->orderByDesc('round_number')
+            ->orderByDesc('id')
             ->firstOrFail();
 
-        $participantIds = [(int) $finalMatch->participant1_id, (int) $finalMatch->participant2_id];
-        sort($participantIds);
+        $group1Round4Pair = TournamentMatch::query()
+            ->where('round_id', $group1Round4->id)
+            ->whereNotNull('participant1_id')
+            ->whereNotNull('participant2_id')
+            ->firstOrFail();
+        $group2Round4Pairs = TournamentMatch::query()
+            ->where('round_id', $group2Round4->id)
+            ->whereNotNull('participant1_id')
+            ->whereNotNull('participant2_id')
+            ->orderBy('id')
+            ->get();
 
-        $expected = [(int) $group1A->id, (int) $group2A->id];
-        sort($expected);
+        $group1HistoricalPairs = [
+            $this->pairKey((int) $group1A->id, (int) $group1B->id),
+            $this->pairKey((int) $group1A->id, (int) $group1C->id),
+            $this->pairKey((int) $group1B->id, (int) $group1C->id),
+        ];
+        $group2HistoricalPairs = [
+            $this->pairKey((int) $group2A->id, (int) $group2B->id),
+            $this->pairKey((int) $group2A->id, (int) $group2C->id),
+            $this->pairKey((int) $group2A->id, (int) $group2D->id),
+            $this->pairKey((int) $group2B->id, (int) $group2C->id),
+            $this->pairKey((int) $group2B->id, (int) $group2D->id),
+            $this->pairKey((int) $group2C->id, (int) $group2D->id),
+        ];
 
-        $this->assertSame($expected, $participantIds);
+        $this->assertContains(
+            $this->pairKey((int) $group1Round4Pair->participant1_id, (int) $group1Round4Pair->participant2_id),
+            $group1HistoricalPairs
+        );
+
+        foreach ($group2Round4Pairs as $match) {
+            $this->assertContains(
+                $this->pairKey((int) $match->participant1_id, (int) $match->participant2_id),
+                $group2HistoricalPairs
+            );
+        }
     }
 
     public function test_double_stage_start_generates_swiss_group_stage_rounds_before_finals(): void

@@ -85,6 +85,7 @@ class GenerateDoubleStageGroupSwissRoundService
             $createdMatches = new EloquentCollection;
             $groupsAdvanced = 0;
             $groupsAtLimit = 0;
+            $groupsUsingRematchFallback = 0;
 
             foreach ($groupNumbers as $groupNumber) {
                 $groupPlayerIds = TournamentPlayer::query()
@@ -141,9 +142,11 @@ class GenerateDoubleStageGroupSwissRoundService
 
                 $pairings = $this->buildNonRematchPairs($orderedPlayerIds, $historicalPairs);
                 if ($pairings === null) {
-                    throw ValidationException::withMessages([
-                        'pairing' => ["Unable to generate non-rematch swiss pairings for group {$groupNumber}."],
-                    ]);
+                    // Keep the same standings-driven order, but allow rematches
+                    // once unique pairings are exhausted so the configured local
+                    // Swiss round limit is still reachable.
+                    $pairings = $this->buildStandingsOrderPairs($orderedPlayerIds);
+                    $groupsUsingRematchFallback++;
                 }
 
                 $round = TournamentRound::query()->create([
@@ -203,41 +206,12 @@ class GenerateDoubleStageGroupSwissRoundService
                     'configured_total_rounds' => $configuredTotalRounds,
                     'groups_advanced' => $groupsAdvanced,
                     'groups_at_limit' => $groupsAtLimit,
+                    'groups_using_rematch_fallback' => $groupsUsingRematchFallback,
                     'rounds_created' => $createdRounds->count(),
                     'matches_created' => $createdMatches->count(),
                 ],
             ];
         });
-    }
-
-    public function canGenerateAnotherRoundForGroup(Tournament $tournament, int $groupNumber): bool
-    {
-        $groupPlayerIds = TournamentPlayer::query()
-            ->where('tournament_id', $tournament->id)
-            ->where('status', 'active')
-            ->where('group_number', $groupNumber)
-            ->orderByDesc('score')
-            ->orderByDesc('wins')
-            ->orderBy('id')
-            ->pluck('id')
-            ->map(static fn (mixed $id): int => (int) $id);
-
-        if ($groupPlayerIds->count() < 2) {
-            return false;
-        }
-
-        $historicalPairs = $this->resolveGroupHistoricalPairs($tournament, $groupNumber);
-        $orderedPlayerIds = $groupPlayerIds->all();
-
-        if (count($orderedPlayerIds) % 2 === 1) {
-            $byePlayerId = $this->resolveByePlayerId($tournament, $groupNumber, collect($orderedPlayerIds));
-            $orderedPlayerIds = array_values(array_filter(
-                $orderedPlayerIds,
-                static fn (int $playerId): bool => $playerId !== $byePlayerId
-            ));
-        }
-
-        return $this->buildNonRematchPairs($orderedPlayerIds, $historicalPairs) !== null;
     }
 
     private function roundHasIncompleteMatches(TournamentRound $round): bool
@@ -340,6 +314,21 @@ class GenerateDoubleStageGroupSwissRoundService
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<int, int>  $playerIds
+     * @return array<int, array{0: int, 1: int}>
+     */
+    private function buildStandingsOrderPairs(array $playerIds): array
+    {
+        $pairs = [];
+
+        for ($i = 0; $i < count($playerIds); $i += 2) {
+            $pairs[] = [$playerIds[$i], $playerIds[$i + 1]];
+        }
+
+        return $pairs;
     }
 
     private function pairKey(int $a, int $b): string

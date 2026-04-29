@@ -13,6 +13,8 @@ class UpdateTournamentSwissRoundsService
 {
     public function __construct(
         private readonly SwissRoundsConfigService $swissRoundsConfigService,
+        private readonly GenerateSwissRoundService $generateSwissRoundService,
+        private readonly GenerateDoubleStageGroupSwissRoundService $generateDoubleStageGroupSwissRoundService,
     ) {}
 
     public function handle(Tournament $tournament, int $requestedTotalRounds): Tournament
@@ -29,6 +31,7 @@ class UpdateTournamentSwissRoundsService
             $groupStageFormatKey = $this->resolveDoubleStageGroupStageFormatKey($lockedTournament);
             $isSwissEditable = $formatKey === 'swiss'
                 || ($typeKey === 'double_stage' && $groupStageFormatKey === 'swiss');
+            $isDoubleStageSwiss = $typeKey === 'double_stage' && $groupStageFormatKey === 'swiss';
 
             if (! $isSwissEditable) {
                 throw ValidationException::withMessages([
@@ -47,6 +50,7 @@ class UpdateTournamentSwissRoundsService
                 ->lockForUpdate()
                 ->first();
             $config = $this->swissRoundsConfigService->resolve($lockedTournament, $settings);
+            $previousTotalRounds = $config['total_rounds'];
 
             if ($requestedTotalRounds < $config['locked_minimum_total_rounds']) {
                 $lockedMin = $config['locked_minimum_total_rounds'];
@@ -63,7 +67,7 @@ class UpdateTournamentSwissRoundsService
                 ]);
             }
 
-            $this->cleanupTrailingEmptySwissRounds($lockedTournament, $requestedTotalRounds);
+            $this->cleanupTrailingEmptySwissRounds($lockedTournament, $requestedTotalRounds, $isDoubleStageSwiss);
 
             TournamentSwissSetting::query()->updateOrCreate(
                 ['tournament_id' => (int) $lockedTournament->id],
@@ -77,6 +81,10 @@ class UpdateTournamentSwissRoundsService
                     'initial_total_rounds' => $config['initial_total_rounds'],
                 ]
             );
+
+            if ($requestedTotalRounds > $previousTotalRounds) {
+                $this->generateNextRoundAfterExtension($lockedTournament, $isDoubleStageSwiss);
+            }
 
             $lockedTournament->load([
                 'organizerUser',
@@ -103,35 +111,97 @@ class UpdateTournamentSwissRoundsService
             ->exists();
     }
 
-    private function cleanupTrailingEmptySwissRounds(Tournament $tournament, int $requestedTotalRounds): void
+    private function cleanupTrailingEmptySwissRounds(
+        Tournament $tournament,
+        int $requestedTotalRounds,
+        bool $isDoubleStageSwiss
+    ): void
     {
+        if ($isDoubleStageSwiss) {
+            $groupNumbers = TournamentRound::query()
+                ->where('tournament_id', $tournament->id)
+                ->whereNotNull('group_number')
+                ->whereRaw("LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?", ['swiss'])
+                ->distinct()
+                ->pluck('group_number')
+                ->map(static fn (mixed $value): int => (int) $value);
+
+            foreach ($groupNumbers as $groupNumber) {
+                $trailingRounds = TournamentRound::query()
+                    ->where('tournament_id', $tournament->id)
+                    ->where('group_number', $groupNumber)
+                    ->whereRaw("LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?", ['swiss'])
+                    ->orderBy('round_number')
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get()
+                    ->slice($requestedTotalRounds);
+
+                foreach ($trailingRounds as $trailingRound) {
+                    $this->deleteSwissRoundIfUnscored($trailingRound);
+                }
+            }
+
+            return;
+        }
+
         $trailingRounds = TournamentRound::query()
             ->where('tournament_id', $tournament->id)
+            ->whereNull('group_number')
             ->whereRaw("LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?", ['swiss'])
             ->where('round_number', '>', $requestedTotalRounds)
             ->lockForUpdate()
             ->get();
 
         foreach ($trailingRounds as $trailingRound) {
-            $hasScoredMatch = TournamentMatch::query()
-                ->where('round_id', $trailingRound->id)
-                ->where(function ($query): void {
-                    $query->whereNotNull('participant1_score')
-                        ->orWhereNotNull('participant2_score');
-                })
-                ->exists();
+            $this->deleteSwissRoundIfUnscored($trailingRound);
+        }
+    }
 
-            if ($hasScoredMatch) {
-                throw ValidationException::withMessages([
-                    'total_rounds' => ["Cannot reduce total rounds — round {$trailingRound->round_number} already has scores entered."],
-                ]);
+    private function deleteSwissRoundIfUnscored(TournamentRound $round): void
+    {
+        $hasScoredMatch = TournamentMatch::query()
+            ->where('round_id', $round->id)
+            ->where(function ($query): void {
+                $query->whereNotNull('participant1_score')
+                    ->orWhereNotNull('participant2_score');
+            })
+            ->exists();
+
+        if ($hasScoredMatch) {
+            throw ValidationException::withMessages([
+                'total_rounds' => ["Cannot reduce total rounds — round {$round->round_number} already has scores entered."],
+            ]);
+        }
+
+        TournamentMatch::query()
+            ->where('round_id', $round->id)
+            ->delete();
+
+        $round->delete();
+    }
+
+    private function generateNextRoundAfterExtension(Tournament $tournament, bool $isDoubleStageSwiss): void
+    {
+        if ($tournament->status !== 'ongoing') {
+            return;
+        }
+
+        try {
+            if ($isDoubleStageSwiss) {
+                $this->generateDoubleStageGroupSwissRoundService->handle(
+                    $tournament->fresh(['type', 'doubleStageSettings.groupStageFormat', 'swissSettings']) ?? $tournament
+                );
+
+                return;
             }
 
-            TournamentMatch::query()
-                ->where('round_id', $trailingRound->id)
-                ->delete();
-
-            $trailingRound->delete();
+            $this->generateSwissRoundService->handle(
+                $tournament->fresh(['format', 'swissSettings']) ?? $tournament
+            );
+        } catch (ValidationException) {
+            // Saving the new limit should still succeed when the current round is incomplete
+            // or Swiss pairing rules cannot produce a new round yet.
         }
     }
 

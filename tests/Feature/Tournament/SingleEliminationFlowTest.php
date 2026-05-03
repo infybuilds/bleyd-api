@@ -174,4 +174,61 @@ class SingleEliminationFlowTest extends TournamentFlowTestCase
             'status' => 'ongoing',
         ]);
     }
+
+    public function test_first_round_byes_advance_winners_to_next_round(): void
+    {
+        $organizer = $this->createOrganizerWithGrant();
+        $users = $this->createPlayers(6);
+
+        $tournament = $this->createTournament($organizer, 'single_elimination');
+        $this->openRegistration($tournament, $organizer);
+        $players = $this->registerPlayers($tournament, $users, $organizer);
+        $this->checkInPlayers($tournament, $players, $organizer);
+        $this->closeRegistration($tournament, $organizer);
+
+        $data = $this->startTournament($tournament, $organizer);
+
+        // 6 players → bracket size 8, 3 rounds (QF/SF/F)
+        $this->assertEquals(8, $data['meta']['bracket_size']);
+        $this->assertEquals(3, $data['meta']['rounds_created']);
+
+        // 8 - 6 = 2 byes in round 1
+        $byeCount = TournamentMatch::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('is_bye', true)
+            ->count();
+
+        $this->assertEquals(2, $byeCount, 'Expected 2 first-round BYE matches.');
+
+        // Round 2 (semifinals) should already have the two BYE-advance winners
+        // populated as participants — one slot per semifinal that paired with a BYE.
+        $round2 = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('round_number', 2)
+            ->firstOrFail();
+
+        $round2Matches = TournamentMatch::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('round_id', $round2->id)
+            ->orderBy('match_number')
+            ->get();
+
+        $this->assertCount(2, $round2Matches);
+
+        $populatedSlots = 0;
+        foreach ($round2Matches as $match) {
+            if ($match->participant1_id !== null) {
+                $populatedSlots++;
+            }
+            if ($match->participant2_id !== null) {
+                $populatedSlots++;
+            }
+        }
+
+        $this->assertEquals(
+            2,
+            $populatedSlots,
+            'Each first-round BYE winner must auto-advance into a semifinal slot.'
+        );
+    }
 }

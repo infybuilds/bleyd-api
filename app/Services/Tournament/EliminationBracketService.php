@@ -337,15 +337,8 @@ class EliminationBracketService
                 $participant2Id = null;
             }
 
-            $isBye = $participant1Id !== null && $participant2Id === null;
-
             $match->participant1_id = $participant1Id;
             $match->participant2_id = $participant2Id;
-            $match->winner_player_id = $isBye ? $participant1Id : null;
-            $match->result = $isBye ? 'bye' : null;
-            $match->is_bye = $isBye;
-            $match->status = $isBye ? 'completed' : 'pending';
-            $match->finished_at = $isBye ? now() : null;
             $match->save();
         }
     }
@@ -381,6 +374,19 @@ class EliminationBracketService
                 }
 
                 if ($participant1Id === null) {
+                    continue;
+                }
+
+                // Only auto-complete as a BYE when no upstream feeder match could
+                // still populate the empty slot. Otherwise we'd race ahead of an
+                // in-progress real match and falsely mark its target as a BYE.
+                $hasPendingFeeder = TournamentMatch::query()
+                    ->where('tournament_id', $tournamentId)
+                    ->where('next_match_id', $match->id)
+                    ->where('status', '!=', 'completed')
+                    ->exists();
+
+                if ($hasPendingFeeder) {
                     continue;
                 }
 

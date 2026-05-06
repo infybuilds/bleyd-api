@@ -127,7 +127,7 @@ class TournamentStandingsService
 
         return [
             'mode' => $mode,
-            'columns' => ['rank', 'participant'],
+            'columns' => ['rank', 'participant', 'match_w_l_t'],
             'standings' => $participantIds === [] || $roundIds === []
                 ? []
                 : $this->mapEliminationStandings(
@@ -191,7 +191,7 @@ class TournamentStandingsService
                 'mode' => in_array($normalizedMode, ['single', 'single_elimination'], true)
                     ? 'single_elimination'
                     : 'double_elimination',
-                'columns' => ['rank', 'participant'],
+                'columns' => ['rank', 'participant', 'match_w_l_t'],
                 'standings' => $this->mapEliminationStandings(
                     $this->eliminationStandings->buildStandings($tournament)
                 ),
@@ -331,14 +331,19 @@ class TournamentStandingsService
         $mapped = [];
 
         foreach ($standings as $row) {
+            $wins = (int) ($row['wins'] ?? 0);
+            $losses = (int) ($row['losses'] ?? 0);
+            $draws = (int) ($row['draws'] ?? 0);
+
             $mapped[] = [
                 'rank' => isset($row['rank']) ? (int) $row['rank'] : null,
                 'participant_id' => (int) $row['participant_id'],
                 'participant' => $this->serializeParticipant(isset($row['participant']) ? $row['participant'] : null),
                 'participant_name' => isset($row['participant_name']) ? (string) $row['participant_name'] : null,
-                'wins' => (int) ($row['wins'] ?? 0),
-                'losses' => (int) ($row['losses'] ?? 0),
-                'draws' => (int) ($row['draws'] ?? 0),
+                'wins' => $wins,
+                'losses' => $losses,
+                'draws' => $draws,
+                'match_w_l_t' => sprintf('%d - %d - %d', $wins, $losses, $draws),
                 'match_history' => isset($row['match_history']) ? (string) $row['match_history'] : '-',
                 'status' => (string) ($row['status'] ?? 'active'),
                 'score' => (float) ($row['score'] ?? 0),

@@ -184,8 +184,9 @@ class EliminationStandingsService
                     continue;
                 }
 
-                $stats[$byeParticipantId]['wins'] += 1;
-                $stats[$byeParticipantId]['history'][] = 'W';
+                // BYE matches do not count as a win for W-L-D stats
+                // (matches swiss/RR convention), but still appear in history.
+                $stats[$byeParticipantId]['history'][] = 'BYE';
 
                 continue;
             }

@@ -648,7 +648,7 @@ class ReportTournamentMatchResultService
     {
         $mode = $this->normalizeFormatKey($match->round?->bracket_type);
 
-        if (! in_array($mode, ['swiss', 'round_robin'], true)) {
+        if (! in_array($mode, ['swiss', 'round_robin', 'single_elimination', 'double_elimination'], true)) {
             return;
         }
 

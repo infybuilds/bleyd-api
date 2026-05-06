@@ -59,10 +59,13 @@ class EliminationBracketService
         $this->wireUpperNextMatches($upperMatches, $grandFinalsMatch);
         if ($isDouble) {
             $this->wireLowerNextMatches($lowerMatches, $grandFinalsMatch);
+        }
+        $this->assignSeededFirstRound($upperMatches, $participantIds, $bracketSize);
+
+        if ($isDouble) {
             $this->wireLoserDrops($upperMatches, $lowerMatches, $grandFinalsMatch, $lowerRoundsCount);
         }
 
-        $this->assignSeededFirstRound($upperMatches, $participantIds, $bracketSize);
         $this->propagateAutomaticByes((int) $tournament->id);
 
         $allRoundIds = $this->collectRoundIds($upperRounds, $lowerRounds, $grandFinalsRound);
@@ -296,6 +299,21 @@ class EliminationBracketService
                 if ($roundIndex === 1) {
                     $targetMatchNumber = intdiv($matchNumber - 1, 2) + 1;
                     $target = $lowerMatches[1][$targetMatchNumber] ?? null;
+
+                    if ($target && $this->isByeSourceMatch($match)) {
+                        continue;
+                    }
+
+                    if ($target && $this->upperFirstRoundPairHasBye($current, $matchNumber)) {
+                        $nextLowerMatchId = $target->next_match_id ? (int) $target->next_match_id : null;
+
+                        if ($nextLowerMatchId) {
+                            $match->loser_next_match_id = $nextLowerMatchId;
+                            $match->save();
+                        }
+
+                        continue;
+                    }
                 } else {
                     $loserRoundIndex = ($roundIndex - 1) * 2;
                     $target = $lowerMatches[$loserRoundIndex][$matchNumber] ?? null;
@@ -307,6 +325,33 @@ class EliminationBracketService
                 }
             }
         }
+    }
+
+    /**
+     * @param  array<int, TournamentMatch>  $roundMatches
+     */
+    private function upperFirstRoundPairHasBye(array $roundMatches, int $matchNumber): bool
+    {
+        $firstMatchNumberInPair = $matchNumber % 2 === 0 ? $matchNumber - 1 : $matchNumber;
+        $secondMatchNumberInPair = $firstMatchNumberInPair + 1;
+
+        foreach ([$firstMatchNumberInPair, $secondMatchNumberInPair] as $pairMatchNumber) {
+            $pairMatch = $roundMatches[$pairMatchNumber] ?? null;
+
+            if ($pairMatch && $this->isByeSourceMatch($pairMatch)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isByeSourceMatch(TournamentMatch $match): bool
+    {
+        $hasParticipant1 = $match->participant1_id !== null;
+        $hasParticipant2 = $match->participant2_id !== null;
+
+        return $hasParticipant1 xor $hasParticipant2;
     }
 
     /**

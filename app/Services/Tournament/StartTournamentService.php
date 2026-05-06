@@ -213,11 +213,22 @@ class StartTournamentService
                 ->whereIn('id', $playerIds)
                 ->update(['group_number' => $groupNumber]);
 
-            $groupGenerated = $groupStageFormatKey === 'swiss'
-                ? $this->createDoubleStageSwissGroupRound($tournament, $groupNumber, $roundNumber, $playerIds)
-                : $this->createDoubleStageRoundRobinGroupRound($tournament, $groupNumber, $roundNumber, $playerIds);
+            if ($groupStageFormatKey === 'swiss') {
+                $groupGenerated = $this->createDoubleStageSwissGroupRound($tournament, $groupNumber, $roundNumber, $playerIds);
 
-            $rounds->push($groupGenerated['round']);
+                $rounds->push($groupGenerated['round']);
+                $groupGenerated['matches']->each(static function (TournamentMatch $match) use ($matches): void {
+                    $matches->push($match);
+                });
+
+                continue;
+            }
+
+            $groupGenerated = $this->createDoubleStageRoundRobinGroupRounds($tournament, $groupNumber, $roundNumber, $playerIds);
+
+            $groupGenerated['rounds']->each(static function (TournamentRound $round) use ($rounds): void {
+                $rounds->push($round);
+            });
             $groupGenerated['matches']->each(static function (TournamentMatch $match) use ($matches): void {
                 $matches->push($match);
             });
@@ -399,44 +410,90 @@ class StartTournamentService
 
     /**
      * @param  array<int, int>  $playerIds
-     * @return array{round: TournamentRound, matches: Collection<int, TournamentMatch>}
+     * @return array{rounds: EloquentCollection<int, TournamentRound>, matches: EloquentCollection<int, TournamentMatch>}
      */
-    private function createDoubleStageRoundRobinGroupRound(
+    private function createDoubleStageRoundRobinGroupRounds(
         Tournament $tournament,
         int $groupNumber,
         int $roundNumber,
         array $playerIds
     ): array {
-        $round = TournamentRound::query()->create([
-            'tournament_id' => $tournament->id,
-            'round_number' => $roundNumber,
-            'group_name' => "Group {$groupNumber}",
-            'bracket' => 'upper',
-            'bracket_type' => 'round_robin',
-            'group_number' => $groupNumber,
-        ]);
-
+        $createdRounds = new EloquentCollection;
         $createdMatches = new EloquentCollection;
-        $matchNumber = 1;
-        $playerCount = count($playerIds);
 
-        for ($i = 0; $i < $playerCount; $i++) {
-            for ($j = $i + 1; $j < $playerCount; $j++) {
-                $createdMatches->push(TournamentMatch::query()->create([
+        if (count($playerIds) < 2) {
+            return [
+                'rounds' => $createdRounds,
+                'matches' => $createdMatches,
+            ];
+        }
+
+        $roundsPerOpponent = $this->resolveRoundRobinRoundsPerOpponent($tournament);
+        $rotation = array_values($playerIds);
+
+        if (count($rotation) % 2 === 1) {
+            $rotation[] = null;
+        }
+
+        $baseRounds = max(1, count($rotation) - 1);
+
+        for ($cycle = 1; $cycle <= $roundsPerOpponent; $cycle++) {
+            for ($roundIndex = 1; $roundIndex <= $baseRounds; $roundIndex++) {
+                $groupRoundNumber = $roundNumber + (($cycle - 1) * $baseRounds) + $roundIndex - 1;
+
+                $round = TournamentRound::query()->create([
                     'tournament_id' => $tournament->id,
-                    'round_id' => $round->id,
-                    'participant1_id' => $playerIds[$i],
-                    'participant2_id' => $playerIds[$j],
-                    'match_number' => $matchNumber++,
-                    'status' => 'pending',
-                ]));
+                    'round_number' => $groupRoundNumber,
+                    'group_name' => $roundsPerOpponent > 1
+                        ? "Group {$groupNumber} Cycle {$cycle}"
+                        : "Group {$groupNumber}",
+                    'bracket' => 'upper',
+                    'bracket_type' => 'round_robin',
+                    'group_number' => $groupNumber,
+                ]);
+
+                $createdRounds->push($round);
+
+                $matchNumber = 1;
+                $pairCount = intdiv(count($rotation), 2);
+
+                for ($pairIndex = 0; $pairIndex < $pairCount; $pairIndex++) {
+                    $participant1Id = $rotation[$pairIndex];
+                    $participant2Id = $rotation[(count($rotation) - 1) - $pairIndex];
+
+                    if ($cycle % 2 === 0) {
+                        [$participant1Id, $participant2Id] = [$participant2Id, $participant1Id];
+                    }
+
+                    if ($participant1Id === null || $participant2Id === null) {
+                        continue;
+                    }
+
+                    $createdMatches->push(TournamentMatch::query()->create([
+                        'tournament_id' => $tournament->id,
+                        'round_id' => $round->id,
+                        'participant1_id' => $participant1Id,
+                        'participant2_id' => $participant2Id,
+                        'match_number' => $matchNumber++,
+                        'status' => 'pending',
+                    ]));
+                }
+
+                $rotation = $this->rotateRoundRobinSlots($rotation);
             }
         }
 
         return [
-            'round' => $round,
+            'rounds' => $createdRounds,
             'matches' => $createdMatches,
         ];
+    }
+
+    private function resolveRoundRobinRoundsPerOpponent(Tournament $tournament): int
+    {
+        $roundsPerOpponent = (int) ($tournament->roundRobinSettings?->rounds_per_opponent ?? 1);
+
+        return max(1, min($roundsPerOpponent, 4));
     }
 
     /**

@@ -49,7 +49,7 @@ class GenerateDoubleStageFinalsService
         return DB::transaction(function () use ($tournament, $finalsBracketType): array {
             $tournament = Tournament::query()
                 ->whereKey($tournament->id)
-                ->with('doubleStageSettings')
+                ->with(['doubleStageSettings', 'roundRobinSettings'])
                 ->lockForUpdate()
                 ->firstOrFail();
 
@@ -93,6 +93,7 @@ class GenerateDoubleStageFinalsService
             }
 
             $this->assertSwissGroupsCompletedRequiredRounds($tournament);
+            $this->assertRoundRobinGroupsCompletedRequiredRounds($tournament);
 
             $existingFinalsRound = TournamentRound::query()
                 ->where('tournament_id', $tournament->id)
@@ -232,11 +233,16 @@ class GenerateDoubleStageFinalsService
             ->all();
 
         foreach ($groupNumbers as $groupNumber) {
-            $groupPlayerCount = (int) TournamentPlayer::query()
+            $groupPlayerIds = TournamentPlayer::query()
                 ->where('tournament_id', $tournament->id)
                 ->where('status', 'active')
                 ->where('group_number', $groupNumber)
-                ->count();
+                ->orderBy('id')
+                ->pluck('id')
+                ->map(static fn (mixed $id): int => (int) $id)
+                ->all();
+
+            $groupPlayerCount = count($groupPlayerIds);
 
             if ($groupPlayerCount < 2) {
                 continue;
@@ -254,6 +260,152 @@ class GenerateDoubleStageFinalsService
                 ]);
             }
         }
+    }
+
+    private function assertRoundRobinGroupsCompletedRequiredRounds(Tournament $tournament): void
+    {
+        $groupStageFormatKey = $this->resolveDoubleStageGroupStageFormatKey($tournament);
+        if ($groupStageFormatKey !== 'round_robin') {
+            return;
+        }
+
+        $roundsPerOpponent = $this->resolveRoundRobinRoundsPerOpponent($tournament);
+
+        $groupNumbers = TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('status', 'active')
+            ->whereNotNull('group_number')
+            ->distinct()
+            ->pluck('group_number')
+            ->map(static fn (mixed $value): int => (int) $value)
+            ->all();
+
+        foreach ($groupNumbers as $groupNumber) {
+            $groupPlayerIds = TournamentPlayer::query()
+                ->where('tournament_id', $tournament->id)
+                ->where('status', 'active')
+                ->where('group_number', $groupNumber)
+                ->orderBy('id')
+                ->pluck('id')
+                ->map(static fn (mixed $id): int => (int) $id)
+                ->all();
+
+            $groupPlayerCount = count($groupPlayerIds);
+
+            if ($groupPlayerCount < 2) {
+                continue;
+            }
+
+            $expectedRounds = $this->expectedRoundRobinRounds($groupPlayerCount, $roundsPerOpponent);
+
+            $roundIds = TournamentRound::query()
+                ->where('tournament_id', $tournament->id)
+                ->where('group_number', $groupNumber)
+                ->whereRaw("LOWER(REPLACE(COALESCE(bracket_type, ''), '-', '_')) = ?", ['round_robin'])
+                ->lockForUpdate()
+                ->pluck('id');
+
+            $playableMatches = TournamentMatch::query()
+                ->where('tournament_id', $tournament->id)
+                ->whereIn('round_id', $roundIds)
+                ->whereNotNull('participant1_id')
+                ->whereNotNull('participant2_id')
+                ->get(['participant1_id', 'participant2_id']);
+
+            if ($roundIds->count() < $expectedRounds
+                && ! $this->hasExpectedRoundRobinPairCoverage($playableMatches, $groupPlayerIds, $roundsPerOpponent)) {
+                throw ValidationException::withMessages([
+                    'group_stage' => ["Group {$groupNumber} has not generated all configured round-robin rounds."],
+                ]);
+            }
+
+            $hasIncompletePlayableMatch = TournamentMatch::query()
+                ->where('tournament_id', $tournament->id)
+                ->whereIn('round_id', $roundIds)
+                ->where('status', '!=', 'completed')
+                ->whereNotNull('participant1_id')
+                ->whereNotNull('participant2_id')
+                ->exists();
+
+            if ($hasIncompletePlayableMatch) {
+                throw ValidationException::withMessages([
+                    'group_stage' => ["Group {$groupNumber} has not completed all configured round-robin rounds."],
+                ]);
+            }
+        }
+    }
+
+    /**
+     * Allows pre-fix/manual one-round group schedules to advance only when they
+     * still contain every configured round-robin pairing.
+     *
+     * @param  Collection<int, TournamentMatch>  $matches
+     * @param  array<int, int>  $participantIds
+     */
+    private function hasExpectedRoundRobinPairCoverage(Collection $matches, array $participantIds, int $roundsPerOpponent): bool
+    {
+        $expectedPairCounts = [];
+        $participantIds = array_values(array_unique($participantIds));
+        $participantCount = count($participantIds);
+
+        for ($i = 0; $i < $participantCount; $i++) {
+            for ($j = $i + 1; $j < $participantCount; $j++) {
+                $expectedPairCounts[$this->pairKey($participantIds[$i], $participantIds[$j])] = $roundsPerOpponent;
+            }
+        }
+
+        if ($expectedPairCounts === []) {
+            return true;
+        }
+
+        $actualPairCounts = [];
+        foreach ($matches as $match) {
+            $participant1Id = $match->participant1_id ? (int) $match->participant1_id : null;
+            $participant2Id = $match->participant2_id ? (int) $match->participant2_id : null;
+
+            if ($participant1Id === null || $participant2Id === null) {
+                continue;
+            }
+
+            $pairKey = $this->pairKey($participant1Id, $participant2Id);
+            if (! array_key_exists($pairKey, $expectedPairCounts)) {
+                continue;
+            }
+
+            $actualPairCounts[$pairKey] = ($actualPairCounts[$pairKey] ?? 0) + 1;
+        }
+
+        foreach ($expectedPairCounts as $pairKey => $expectedCount) {
+            if (($actualPairCounts[$pairKey] ?? 0) < $expectedCount) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function pairKey(int $participant1Id, int $participant2Id): string
+    {
+        $ids = [$participant1Id, $participant2Id];
+        sort($ids);
+
+        return implode(':', $ids);
+    }
+
+    private function resolveRoundRobinRoundsPerOpponent(Tournament $tournament): int
+    {
+        $roundsPerOpponent = (int) ($tournament->roundRobinSettings?->rounds_per_opponent ?? 1);
+
+        return max(1, min($roundsPerOpponent, 4));
+    }
+
+    private function expectedRoundRobinRounds(int $participantCount, int $roundsPerOpponent): int
+    {
+        $baseRounds = $participantCount % 2 === 0
+            ? max(1, $participantCount - 1)
+            : max(1, $participantCount);
+
+        return $baseRounds * $roundsPerOpponent;
     }
 
     private function resolveDoubleStageGroupStageFormatKey(Tournament $tournament): ?string

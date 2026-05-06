@@ -680,7 +680,7 @@ class TournamentBracketGenerationApiTest extends TestCase
         $response->assertCreated()
             ->assertJsonPath('data.meta.group_stage_format', 'round_robin')
             ->assertJsonPath('data.meta.groups_created', 2)
-            ->assertJsonCount(2, 'data.rounds')
+            ->assertJsonCount(6, 'data.rounds')
             ->assertJsonCount(12, 'data.matches');
 
         $this->assertDatabaseMissing('tournament_rounds', [

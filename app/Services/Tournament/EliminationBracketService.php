@@ -316,7 +316,9 @@ class EliminationBracketService
                     }
                 } else {
                     $loserRoundIndex = ($roundIndex - 1) * 2;
-                    $target = $lowerMatches[$loserRoundIndex][$matchNumber] ?? null;
+                    $targetRoundMatches = $lowerMatches[$loserRoundIndex] ?? [];
+                    $targetMatchNumber = $this->crossDropMatchNumber($matchNumber, count($targetRoundMatches));
+                    $target = $targetRoundMatches[$targetMatchNumber] ?? null;
                 }
 
                 if ($target) {
@@ -352,6 +354,20 @@ class EliminationBracketService
         $hasParticipant2 = $match->participant2_id !== null;
 
         return $hasParticipant1 xor $hasParticipant2;
+    }
+
+    private function crossDropMatchNumber(int $matchNumber, int $targetMatchCount): int
+    {
+        if ($targetMatchCount <= 1) {
+            return 1;
+        }
+
+        // Cross upper-round losers into the adjacent lower branch to avoid immediate same-half rematches.
+        if ($matchNumber % 2 === 1) {
+            return min($matchNumber + 1, $targetMatchCount);
+        }
+
+        return $matchNumber - 1;
     }
 
     /**

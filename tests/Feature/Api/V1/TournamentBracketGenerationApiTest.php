@@ -59,7 +59,7 @@ class TournamentBracketGenerationApiTest extends TestCase
             ->assertJsonValidationErrors(['round']);
     }
 
-    public function test_swiss_generation_blocks_when_only_rematches_are_possible(): void
+    public function test_swiss_generation_uses_rematches_when_unique_pairings_are_exhausted(): void
     {
         $organizer = User::factory()->create();
         $users = User::factory()->count(4)->create();
@@ -73,12 +73,24 @@ class TournamentBracketGenerationApiTest extends TestCase
             'status' => 'ongoing',
         ]);
 
+        TournamentSwissSetting::query()->create([
+            'tournament_id' => $tournament->id,
+            'points_match_win' => 1.0,
+            'points_match_tie' => 0.5,
+            'points_game_win' => 0.0,
+            'points_game_tie' => 0.0,
+            'points_bye' => 1.0,
+            'total_rounds' => 4,
+            'initial_total_rounds' => 2,
+        ]);
+
         $players = collect($users)->values()->map(
             fn (User $user, int $index): TournamentPlayer => $this->createPlayer(
                 tournament: $tournament,
                 user: $user,
-                groupNumber: 1,
-                finalRank: $index + 1
+                finalRank: $index + 1,
+                score: 8 - $index,
+                wins: 3 - $index
             )
         );
 
@@ -117,9 +129,36 @@ class TournamentBracketGenerationApiTest extends TestCase
 
         Sanctum::actingAs($organizer);
 
-        $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/swiss/generate-next-round")
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['pairing']);
+        $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/bracket/swiss/generate-next-round");
+
+        $response->assertCreated()
+            ->assertJsonPath('data.round.round_number', 4)
+            ->assertJsonPath('data.round.bracket_type', 'swiss')
+            ->assertJsonPath('data.meta.pairings_count', 2)
+            ->assertJsonPath('data.meta.used_rematch_fallback', 1);
+
+        $round4 = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('round_number', 4)
+            ->where('bracket_type', 'swiss')
+            ->firstOrFail();
+
+        $round4Pairs = TournamentMatch::query()
+            ->where('round_id', $round4->id)
+            ->whereNotNull('participant1_id')
+            ->whereNotNull('participant2_id')
+            ->orderBy('id')
+            ->get()
+            ->map(fn (TournamentMatch $match): string => $this->pairKey(
+                (int) $match->participant1_id,
+                (int) $match->participant2_id
+            ))
+            ->all();
+
+        $this->assertSame([
+            $this->pairKey((int) $players[0]->id, (int) $players[1]->id),
+            $this->pairKey((int) $players[2]->id, (int) $players[3]->id),
+        ], $round4Pairs);
     }
 
     public function test_swiss_generation_creates_next_round_without_duplicate_pairings(): void
@@ -174,7 +213,8 @@ class TournamentBracketGenerationApiTest extends TestCase
         $response->assertCreated()
             ->assertJsonPath('data.round.round_number', 2)
             ->assertJsonPath('data.round.bracket_type', 'swiss')
-            ->assertJsonPath('data.meta.pairings_count', 2);
+            ->assertJsonPath('data.meta.pairings_count', 2)
+            ->assertJsonPath('data.meta.used_rematch_fallback', 0);
 
         $existingPairs = [
             $this->pairKey((int) $players[0]->id, (int) $players[1]->id),

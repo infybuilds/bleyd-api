@@ -74,6 +74,54 @@ class CompleteTournamentTest extends TournamentFlowTestCase
         $this->completeTournament($tournament, $organizer);
     }
 
+    public function test_swiss_extended_beyond_unique_pairings_can_complete_with_rematch_fallback(): void
+    {
+        $organizer = $this->createOrganizerWithGrant();
+        $users = $this->createPlayers(4);
+
+        $tournament = $this->createTournament($organizer, 'swiss');
+        $this->openRegistration($tournament, $organizer);
+        $players = $this->registerPlayers($tournament, $users, $organizer);
+        $this->checkInPlayers($tournament, $players, $organizer);
+        $this->closeRegistration($tournament, $organizer);
+        $this->startTournament($tournament, $organizer);
+
+        Sanctum::actingAs($organizer);
+        $this->patchJson("/api/v1/tournaments/{$tournament->id}/bracket/swiss/settings", [
+            'total_rounds' => 4,
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.swiss_settings.total_rounds', 4);
+
+        $this->reportAllRoundsToCompletion($tournament, $organizer);
+
+        $this->assertSame(4, TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereNull('group_number')
+            ->where('bracket_type', 'swiss')
+            ->count());
+
+        $allPairKeys = TournamentMatch::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereNotNull('participant1_id')
+            ->whereNotNull('participant2_id')
+            ->whereHas('round', function ($query): void {
+                $query->whereNull('group_number')
+                    ->where('bracket_type', 'swiss');
+            })
+            ->get()
+            ->map(static function (TournamentMatch $match): string {
+                $ids = [(int) $match->participant1_id, (int) $match->participant2_id];
+                sort($ids);
+
+                return "{$ids[0]}:{$ids[1]}";
+            });
+
+        $this->assertGreaterThan($allPairKeys->unique()->count(), $allPairKeys->count());
+
+        $this->completeTournament($tournament, $organizer);
+    }
+
     public function test_double_stage_cannot_end_before_finals_are_generated(): void
     {
         $organizer = $this->createOrganizerWithGrant();

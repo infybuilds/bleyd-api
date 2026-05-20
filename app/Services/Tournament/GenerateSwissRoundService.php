@@ -99,11 +99,11 @@ class GenerateSwissRoundService
                 $players = $players->reject(fn (int $playerId): bool => $playerId === $byePlayerId)->values();
             }
 
+            $usedRematchFallback = false;
             $pairings = $this->buildNonRematchPairs($players->all(), $historicalPairs);
             if ($pairings === null) {
-                throw ValidationException::withMessages([
-                    'pairing' => ['Unable to generate non-rematch swiss pairings for this round.'],
-                ]);
+                $pairings = $this->buildStandingsOrderPairs($players->all());
+                $usedRematchFallback = true;
             }
 
             $round = TournamentRound::query()->create([
@@ -152,6 +152,7 @@ class GenerateSwissRoundService
                     'pairings_count' => count($pairings),
                     'bye_player_id' => $byePlayerId,
                     'configured_total_rounds' => $swissConfig['total_rounds'],
+                    'used_rematch_fallback' => $usedRematchFallback ? 1 : 0,
                 ],
             ];
         });
@@ -298,6 +299,21 @@ class GenerateSwissRoundService
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<int, int>  $playerIds
+     * @return array<int, array{0: int, 1: int}>
+     */
+    private function buildStandingsOrderPairs(array $playerIds): array
+    {
+        $pairs = [];
+
+        for ($i = 0; $i < count($playerIds); $i += 2) {
+            $pairs[] = [$playerIds[$i], $playerIds[$i + 1]];
+        }
+
+        return $pairs;
     }
 
     private function pairKey(int $a, int $b): string

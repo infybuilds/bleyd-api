@@ -439,4 +439,76 @@ class WalletApiTest extends TestCase
             'balance_bz_minor' => 3500,
         ]);
     }
+
+    public function test_paymongo_webhook_credits_wallet_when_checkout_session_succeeds(): void
+    {
+        $this->seed(RbacSeeder::class);
+        config(['services.paymongo.webhook_secret' => 'test-secret']);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        $wallet = Wallet::query()->create([
+            'user_id' => $player->id,
+            'balance_bz_minor' => 1000,
+        ]);
+        $topUp = WalletTopUp::query()->create([
+            'user_id' => $player->id,
+            'wallet_id' => $wallet->id,
+            'amount_php_minor' => 1000,
+            'amount_bz_minor' => 1000,
+            'status' => WalletTopUp::STATUS_PENDING,
+            'reference' => 'BLEYDPH-SWL00B85',
+            'provider' => 'paymongo',
+            'provider_checkout_id' => 'cs_fba1fd7a17805f8506570167',
+        ]);
+
+        $payload = [
+            'data' => [
+                'id' => 'cs_fba1fd7a17805f8506570167',
+                'type' => 'checkout_session',
+                'attributes' => [
+                    'status' => 'succeeded',
+                    'paid_at' => 1781421654,
+                    'reference_number' => $topUp->reference,
+                    'payments' => [
+                        [
+                            'id' => 'pay_jNp6inXQ6amaVMf8geLPvcmA',
+                        ],
+                    ],
+                    'payment_intent' => [
+                        'payments' => [
+                            [
+                                'id' => 'pay_jNp6inXQ6amaVMf8geLPvcmA',
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+        $body = json_encode($payload);
+
+        $this->call(
+            'POST',
+            '/api/v1/webhooks/paymongo',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_PAYMONGO_SIGNATURE' => hash_hmac('sha256', $body, 'test-secret'),
+            ],
+            $body
+        )->assertOk();
+
+        $this->assertDatabaseHas('wallet_top_ups', [
+            'id' => $topUp->id,
+            'status' => WalletTopUp::STATUS_PAID,
+            'provider_payment_id' => 'pay_jNp6inXQ6amaVMf8geLPvcmA',
+        ]);
+
+        $this->assertDatabaseHas('wallets', [
+            'id' => $wallet->id,
+            'balance_bz_minor' => 2000,
+        ]);
+    }
 }

@@ -359,8 +359,29 @@ class WalletService
     public function processPayMongoWebhook(array $payload): void
     {
         $eventType = (string) data_get($payload, 'data.attributes.type', data_get($payload, 'data.type', ''));
+        $checkoutStatus = (string) data_get($payload, 'data.attributes.status', data_get($payload, 'data.status', ''));
+        $checkoutPaidAt = data_get($payload, 'data.attributes.paid_at', data_get($payload, 'data.paid_at', null));
 
         if ($eventType === '') {
+            $eventType = (string) data_get($payload, 'type', '');
+        }
+
+        if ($eventType === 'checkout_session' && $checkoutStatus === 'succeeded') {
+            $checkoutTopUp = $this->findTopUpFromWebhookPayload($payload);
+
+            if (! $checkoutTopUp) {
+                return;
+            }
+
+            if (in_array($checkoutTopUp->status, [WalletTopUp::STATUS_PAID, WalletTopUp::STATUS_FAILED, WalletTopUp::STATUS_EXPIRED, WalletTopUp::STATUS_CANCELLED], true)) {
+                $checkoutTopUp->provider_payload = $payload;
+                $checkoutTopUp->save();
+
+                return;
+            }
+
+            $this->markTopUpPaid($checkoutTopUp, $payload);
+
             return;
         }
 
@@ -390,6 +411,10 @@ class WalletService
             };
             $checkoutTopUp->provider_payload = $payload;
             $checkoutTopUp->save();
+        }
+
+        if ($eventType === 'checkout_session' && $checkoutPaidAt !== null) {
+            $this->markTopUpPaid($checkoutTopUp, $payload);
         }
     }
 
@@ -700,6 +725,14 @@ class WalletService
             $lockedTopUp->paid_at = now();
             $lockedTopUp->provider_payload = $payload;
             $lockedTopUp->provider_payment_id = (string) (data_get($payload, 'data.attributes.data.id') ?? data_get($payload, 'data.attributes.data.attributes.payment_id') ?? data_get($payload, 'data.attributes.data.attributes.payment_intent.id') ?? '');
+            if ($lockedTopUp->provider_payment_id === '') {
+                $lockedTopUp->provider_payment_id = (string) (
+                    data_get($payload, 'data.attributes.payments.0.id')
+                    ?? data_get($payload, 'data.attributes.payment_intent.payments.0.id')
+                    ?? data_get($payload, 'data.payments.0.id')
+                    ?? ''
+                );
+            }
             $lockedTopUp->save();
         });
     }

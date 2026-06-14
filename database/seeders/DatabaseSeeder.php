@@ -15,6 +15,7 @@ class DatabaseSeeder extends Seeder
      */
     public function run(): void
     {
+        $this->call(LegacyPhLocationsSeeder::class);
         $this->call(RbacSeeder::class);
         $this->call(TestUsersSeeder::class);
 

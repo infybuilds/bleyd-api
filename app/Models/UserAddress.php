@@ -17,6 +17,7 @@ class UserAddress extends Model
     protected $keyType = 'int';
 
     protected $fillable = [
+        'user_id',
         'region_id',
         'province_id',
         'city_id',

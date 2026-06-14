@@ -358,16 +358,17 @@ class WalletService
      */
     public function processPayMongoWebhook(array $payload): void
     {
-        $eventType = (string) data_get($payload, 'data.attributes.type', data_get($payload, 'data.type', ''));
-        $checkoutStatus = (string) data_get($payload, 'data.attributes.status', data_get($payload, 'data.status', ''));
-        $checkoutPaidAt = data_get($payload, 'data.attributes.paid_at', data_get($payload, 'data.paid_at', null));
+        $checkoutResource = $this->checkoutSessionResourceFromWebhookPayload($payload);
+        $eventType = (string) data_get($checkoutResource, 'attributes.type', data_get($checkoutResource, 'type', data_get($payload, 'type', '')));
+        $checkoutStatus = (string) data_get($checkoutResource, 'attributes.status', data_get($checkoutResource, 'status', ''));
+        $checkoutPaidAt = data_get($checkoutResource, 'attributes.paid_at', data_get($checkoutResource, 'paid_at', null));
 
         if ($eventType === '') {
             $eventType = (string) data_get($payload, 'type', '');
         }
 
         if ($eventType === 'checkout_session' && $checkoutStatus === 'succeeded') {
-            $checkoutTopUp = $this->findTopUpFromWebhookPayload($payload);
+            $checkoutTopUp = $this->findTopUpFromWebhookPayload($payload, $checkoutResource);
 
             if (! $checkoutTopUp) {
                 return;
@@ -683,6 +684,7 @@ class WalletService
     private function markTopUpPaid(WalletTopUp $topUp, array $payload): void
     {
         DB::transaction(function () use ($topUp, $payload): void {
+            $checkoutResource = $this->checkoutSessionResourceFromWebhookPayload($payload);
             $lockedTopUp = WalletTopUp::query()
                 ->whereKey($topUp->id)
                 ->lockForUpdate()
@@ -724,12 +726,25 @@ class WalletService
             $lockedTopUp->status = WalletTopUp::STATUS_PAID;
             $lockedTopUp->paid_at = now();
             $lockedTopUp->provider_payload = $payload;
-            $lockedTopUp->provider_payment_id = (string) (data_get($payload, 'data.attributes.data.id') ?? data_get($payload, 'data.attributes.data.attributes.payment_id') ?? data_get($payload, 'data.attributes.data.attributes.payment_intent.id') ?? '');
+            $lockedTopUp->provider_payment_id = (string) (
+                data_get($checkoutResource, 'attributes.payments.0.id')
+                ?? data_get($checkoutResource, 'attributes.payment_intent.payments.0.id')
+                ?? data_get($checkoutResource, 'payments.0.id')
+                ?? data_get($checkoutResource, 'attributes.data.id')
+                ?? data_get($checkoutResource, 'data.id')
+                ?? data_get($payload, 'data.attributes.data.id')
+                ?? data_get($payload, 'data.attributes.data.attributes.payment_id')
+                ?? data_get($payload, 'data.attributes.data.attributes.payment_intent.id')
+                ?? ''
+            );
             if ($lockedTopUp->provider_payment_id === '') {
                 $lockedTopUp->provider_payment_id = (string) (
                     data_get($payload, 'data.attributes.payments.0.id')
                     ?? data_get($payload, 'data.attributes.payment_intent.payments.0.id')
+                    ?? data_get($payload, 'attributes.payments.0.id')
+                    ?? data_get($payload, 'attributes.payment_intent.payments.0.id')
                     ?? data_get($payload, 'data.payments.0.id')
+                    ?? data_get($payload, 'payments.0.id')
                     ?? ''
                 );
             }
@@ -737,11 +752,28 @@ class WalletService
         });
     }
 
-    private function findTopUpFromWebhookPayload(array $payload): ?WalletTopUp
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private function checkoutSessionResourceFromWebhookPayload(array $payload): array
     {
-        $candidateReference = $this->findStringValue($payload, 'reference_number')
+        $resource = data_get($payload, 'data');
+
+        return is_array($resource) ? $resource : $payload;
+    }
+
+    private function findTopUpFromWebhookPayload(array $payload, ?array $checkoutResource = null): ?WalletTopUp
+    {
+        $checkoutResource ??= $this->checkoutSessionResourceFromWebhookPayload($payload);
+
+        $candidateReference = data_get($checkoutResource, 'attributes.reference_number')
+            ?? data_get($checkoutResource, 'attributes.reference')
+            ?? $this->findStringValue($payload, 'reference_number')
             ?? $this->findStringValue($payload, 'reference');
-        $candidateCheckoutId = $this->findStringValue($payload, 'checkout_session_id')
+        $candidateCheckoutId = data_get($checkoutResource, 'id')
+            ?? data_get($checkoutResource, 'attributes.id')
+            ?? $this->findStringValue($payload, 'checkout_session_id')
             ?? $this->findStringValue($payload, 'checkout_session')
             ?? $this->findDirectStringValue($payload, ['data', 'id'])
             ?? $this->findDirectStringValue($payload, ['data', 'attributes', 'id']);

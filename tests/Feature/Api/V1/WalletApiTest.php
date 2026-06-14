@@ -379,4 +379,64 @@ class WalletApiTest extends TestCase
             'balance_after_bz_minor' => 3500,
         ]);
     }
+
+    public function test_paymongo_webhook_credits_wallet_when_checkout_session_id_matches(): void
+    {
+        $this->seed(RbacSeeder::class);
+        config(['services.paymongo.webhook_secret' => 'test-secret']);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        $wallet = Wallet::query()->create([
+            'user_id' => $player->id,
+            'balance_bz_minor' => 1000,
+        ]);
+        $topUp = WalletTopUp::query()->create([
+            'user_id' => $player->id,
+            'wallet_id' => $wallet->id,
+            'amount_php_minor' => 2500,
+            'amount_bz_minor' => 2500,
+            'status' => WalletTopUp::STATUS_PENDING,
+            'reference' => 'BLEYDPH-TEST-456',
+            'provider' => 'paymongo',
+            'provider_checkout_id' => 'cs_test_456',
+        ]);
+
+        $payload = [
+            'data' => [
+                'id' => 'cs_test_456',
+                'attributes' => [
+                    'type' => 'checkout_session.payment.paid',
+                    'data' => [
+                        'id' => 'pay_test_456',
+                    ],
+                ],
+            ],
+        ];
+        $body = json_encode($payload);
+
+        $this->call(
+            'POST',
+            '/api/v1/webhooks/paymongo',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_PAYMONGO_SIGNATURE' => hash_hmac('sha256', $body, 'test-secret'),
+            ],
+            $body
+        )->assertOk();
+
+        $this->assertDatabaseHas('wallet_top_ups', [
+            'id' => $topUp->id,
+            'status' => WalletTopUp::STATUS_PAID,
+            'provider_payment_id' => 'pay_test_456',
+        ]);
+
+        $this->assertDatabaseHas('wallets', [
+            'id' => $wallet->id,
+            'balance_bz_minor' => 3500,
+        ]);
+    }
 }

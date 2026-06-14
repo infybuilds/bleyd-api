@@ -708,7 +708,10 @@ class WalletService
     {
         $candidateReference = $this->findStringValue($payload, 'reference_number')
             ?? $this->findStringValue($payload, 'reference');
-        $candidateCheckoutId = $this->findStringValue($payload, 'checkout_session_id');
+        $candidateCheckoutId = $this->findStringValue($payload, 'checkout_session_id')
+            ?? $this->findStringValue($payload, 'checkout_session')
+            ?? $this->findDirectStringValue($payload, ['data', 'id'])
+            ?? $this->findDirectStringValue($payload, ['data', 'attributes', 'id']);
         $candidatePaymentId = $this->findStringValue($payload, 'payment_id');
 
         if ($candidateCheckoutId !== null) {
@@ -730,6 +733,24 @@ class WalletService
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<int, string>  $path
+     */
+    private function findDirectStringValue(array $payload, array $path): ?string
+    {
+        $current = $payload;
+
+        foreach ($path as $segment) {
+            if (! is_array($current) || ! array_key_exists($segment, $current)) {
+                return null;
+            }
+
+            $current = $current[$segment];
+        }
+
+        return is_string($current) && $current !== '' ? $current : null;
     }
 
     private function findStringValue(array $payload, string $needle): ?string

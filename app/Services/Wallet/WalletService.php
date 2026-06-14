@@ -1,0 +1,758 @@
+<?php
+
+namespace App\Services\Wallet;
+
+use App\Models\User;
+use App\Models\Wallet;
+use App\Models\WalletSetting;
+use App\Models\WalletTopUp;
+use App\Models\WalletTransaction;
+use App\Models\WalletWithdrawalRequest;
+use App\Services\PayMongo\PayMongoService;
+use App\Notifications\WalletWithdrawalProcessedNotification;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+
+class WalletService
+{
+    public function __construct(
+        private readonly PayMongoService $payMongoService
+    ) {}
+
+    public function walletFor(User $user): Wallet
+    {
+        return Wallet::query()->firstOrCreate(
+            ['user_id' => $user->id],
+            ['balance_bz_minor' => 0]
+        );
+    }
+
+    public function withdrawalFeeRatePercent(): float
+    {
+        $setting = WalletSetting::query()
+            ->where('key', WalletSetting::WITHDRAWAL_FEE_RATE_PERCENT)
+            ->first();
+
+        return max(0.0, (float) ($setting?->value ?? 0));
+    }
+
+    public function updateWithdrawalFeeRatePercent(float $rate): WalletSetting
+    {
+        return WalletSetting::query()->updateOrCreate(
+            ['key' => WalletSetting::WITHDRAWAL_FEE_RATE_PERCENT],
+            ['value' => number_format(max(0.0, $rate), 4, '.', '')]
+        );
+    }
+
+    public function reservedWithdrawalMinorFor(User $user): int
+    {
+        return (int) WalletWithdrawalRequest::query()
+            ->where('user_id', $user->id)
+            ->where('status', WalletWithdrawalRequest::STATUS_PENDING)
+            ->sum('amount_bz_minor');
+    }
+
+    public function availableBalanceMinorFor(User $user): int
+    {
+        $wallet = $this->walletFor($user);
+
+        return max(0, $wallet->balance_bz_minor - $this->reservedWithdrawalMinorFor($user));
+    }
+
+    public function chargeTournamentCreationFee(
+        User $actor,
+        int $amountMinor,
+        ?string $sourceType = null,
+        ?int $sourceId = null,
+        ?string $notes = null
+    ): void
+    {
+        if ($amountMinor <= 0) {
+            return;
+        }
+
+        $wallet = $this->walletFor($actor);
+        $lockedWallet = Wallet::query()->whereKey($wallet->id)->lockForUpdate()->firstOrFail();
+
+        if ($lockedWallet->balance_bz_minor < $amountMinor) {
+            throw ValidationException::withMessages([
+                'wallet' => ['Organizer wallet balance is insufficient for tournament creation.'],
+            ]);
+        }
+
+        $before = $lockedWallet->balance_bz_minor;
+        $after = $before - $amountMinor;
+
+        $lockedWallet->balance_bz_minor = $after;
+        $lockedWallet->save();
+
+        WalletTransaction::query()->create([
+            'wallet_id' => $lockedWallet->id,
+            'user_id' => $actor->id,
+            'actor_user_id' => $actor->id,
+            'type' => WalletTransaction::TYPE_DEBIT,
+            'category' => WalletTransaction::CATEGORY_TOURNAMENT_CREATION,
+            'amount_bz_minor' => $amountMinor,
+            'balance_before_bz_minor' => $before,
+            'balance_after_bz_minor' => $after,
+            'source_type' => $sourceType,
+            'source_id' => $sourceId,
+            'reference' => $this->reference('BLEYDPH'),
+            'notes' => $notes ?? 'Tournament creation fee.',
+        ]);
+    }
+
+    public function transferTournamentRegistrationFee(
+        User $payer,
+        User $recipient,
+        int $amountMinor,
+        ?string $sourceType = null,
+        ?int $sourceId = null,
+        ?string $notes = null
+    ): void {
+        if ($amountMinor <= 0 || (int) $payer->id === (int) $recipient->id) {
+            return;
+        }
+
+        DB::transaction(function () use ($payer, $recipient, $amountMinor, $sourceType, $sourceId, $notes): void {
+            $walletIds = collect([$payer->id, $recipient->id])->unique()->sort()->values();
+            $wallets = Wallet::query()
+                ->whereIn('user_id', $walletIds)
+                ->orderBy('user_id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('user_id');
+
+            $payerWallet = $wallets->get($payer->id) ?? $this->walletFor($payer);
+            $recipientWallet = $wallets->get($recipient->id) ?? $this->walletFor($recipient);
+
+            if ($payerWallet->balance_bz_minor < $amountMinor) {
+                throw ValidationException::withMessages([
+                    'wallet' => ['Insufficient BLEYDZ balance for this tournament registration.'],
+                ]);
+            }
+
+            $payerBefore = $payerWallet->balance_bz_minor;
+            $payerAfter = $payerBefore - $amountMinor;
+            $recipientBefore = $recipientWallet->balance_bz_minor;
+            $recipientAfter = $recipientBefore + $amountMinor;
+
+            $payerWallet->balance_bz_minor = $payerAfter;
+            $payerWallet->save();
+
+            $recipientWallet->balance_bz_minor = $recipientAfter;
+            $recipientWallet->save();
+
+            $payerReference = $this->reference('BLEYDPH');
+            $recipientReference = $this->reference('BLEYDPH');
+
+            WalletTransaction::query()->create([
+                'wallet_id' => $payerWallet->id,
+                'user_id' => $payer->id,
+                'actor_user_id' => $payer->id,
+                'type' => WalletTransaction::TYPE_DEBIT,
+                'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
+                'amount_bz_minor' => $amountMinor,
+                'balance_before_bz_minor' => $payerBefore,
+                'balance_after_bz_minor' => $payerAfter,
+                'source_type' => $sourceType,
+                'source_id' => $sourceId,
+                'reference' => $payerReference,
+                'notes' => $notes ?? 'Tournament registration fee paid.',
+            ]);
+
+            WalletTransaction::query()->create([
+                'wallet_id' => $recipientWallet->id,
+                'user_id' => $recipient->id,
+                'actor_user_id' => $payer->id,
+                'type' => WalletTransaction::TYPE_CREDIT,
+                'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
+                'amount_bz_minor' => $amountMinor,
+                'balance_before_bz_minor' => $recipientBefore,
+                'balance_after_bz_minor' => $recipientAfter,
+                'source_type' => $sourceType,
+                'source_id' => $sourceId,
+                'reference' => $recipientReference,
+                'notes' => $notes ?? 'Tournament registration fee received.',
+            ]);
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    public function createWithdrawal(User $actor, array $payload): WalletWithdrawalRequest
+    {
+        $amountMinor = WalletMoney::decimalToMinor($payload['amount_bz']);
+
+        if ($amountMinor <= 0) {
+            throw ValidationException::withMessages([
+                'amount_bz' => ['Withdrawal amount must be greater than zero.'],
+            ]);
+        }
+
+        return DB::transaction(function () use ($actor, $payload, $amountMinor): WalletWithdrawalRequest {
+            $wallet = $this->walletFor($actor);
+            $lockedWallet = Wallet::query()->whereKey($wallet->id)->lockForUpdate()->firstOrFail();
+            $reservedMinor = $this->reservedWithdrawalMinorFor($actor);
+            $availableMinor = max(0, $lockedWallet->balance_bz_minor - $reservedMinor);
+
+            if ($amountMinor > $availableMinor) {
+                throw ValidationException::withMessages([
+                    'amount_bz' => ['Insufficient available BLEYDZ balance.'],
+                ]);
+            }
+
+            $feeRate = $this->withdrawalFeeRatePercent();
+            $feeMinor = (int) round($amountMinor * ($feeRate / 100));
+            $netMinor = max(0, $amountMinor - $feeMinor);
+
+            return WalletWithdrawalRequest::query()->create([
+                'user_id' => $actor->id,
+                'wallet_id' => $lockedWallet->id,
+                'amount_bz_minor' => $amountMinor,
+                'fee_rate_percent' => $feeRate,
+                'fee_bz_minor' => $feeMinor,
+                'net_bz_minor' => $netMinor,
+                'gcash_account_name' => $payload['gcash_account_name'],
+                'gcash_mobile_number' => $payload['gcash_mobile_number'],
+                'user_notes' => $payload['user_notes'] ?? null,
+                'status' => WalletWithdrawalRequest::STATUS_PENDING,
+                'processing_due_at' => now()->addDay(),
+            ])->fresh(['user', 'reviewedByUser']);
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters
+     */
+    public function paginateWithdrawalsForUser(User $actor, array $filters): LengthAwarePaginator
+    {
+        return WalletWithdrawalRequest::query()
+            ->with(['reviewedByUser'])
+            ->where('user_id', $actor->id)
+            ->when(isset($filters['status']), fn ($query) => $query->where('status', $filters['status']))
+            ->orderByDesc('id')
+            ->paginate((int) ($filters['per_page'] ?? 20));
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters
+     */
+    public function paginateWithdrawalsForAdmin(User $actor, array $filters): LengthAwarePaginator
+    {
+        $this->ensureAdmin($actor);
+
+        return WalletWithdrawalRequest::query()
+            ->with(['user', 'reviewedByUser'])
+            ->when(isset($filters['status']), fn ($query) => $query->where('status', $filters['status']))
+            ->when(isset($filters['user_id']), fn ($query) => $query->where('user_id', (int) $filters['user_id']))
+            ->orderByDesc('id')
+            ->paginate((int) ($filters['per_page'] ?? 20));
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters
+     */
+    public function paginateTransactionsForUser(User $actor, array $filters): LengthAwarePaginator
+    {
+        return WalletTransaction::query()
+            ->where('user_id', $actor->id)
+            ->orderByDesc('id')
+            ->paginate((int) ($filters['per_page'] ?? 20));
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    public function createTopUpCheckout(User $actor, array $payload): WalletTopUp
+    {
+        $amountPhpMinor = WalletMoney::decimalToMinor($payload['amount_php']);
+
+        if ($amountPhpMinor <= 0) {
+            throw ValidationException::withMessages([
+                'amount_php' => ['Top-up amount must be greater than zero.'],
+            ]);
+        }
+
+        $wallet = $this->walletFor($actor);
+
+        $topUp = DB::transaction(function () use ($actor, $wallet, $amountPhpMinor): WalletTopUp {
+            return WalletTopUp::query()->create([
+                'user_id' => $actor->id,
+                'wallet_id' => $wallet->id,
+                'amount_php_minor' => $amountPhpMinor,
+                'amount_bz_minor' => $amountPhpMinor,
+                'status' => WalletTopUp::STATUS_PENDING,
+                'reference' => $this->reference('BLEYDPH'),
+                'provider' => 'paymongo',
+            ])->fresh(['user', 'wallet']);
+        });
+
+        try {
+            $response = $this->payMongoService->createCheckoutSession([
+                'line_items' => [[
+                    'currency' => 'PHP',
+                    'amount' => $amountPhpMinor,
+                    'name' => 'BLEYDZ Top-Up',
+                    'quantity' => 1,
+                ]],
+                'payment_method_types' => $this->payMongoTopUpPaymentMethods(),
+                'success_url' => rtrim((string) config('app.frontend_url'), '/').'/wallet?topup=success&reference='.$topUp->reference,
+                'cancel_url' => rtrim((string) config('app.frontend_url'), '/').'/wallet?topup=cancelled&reference='.$topUp->reference,
+                'reference_number' => $topUp->reference,
+                'description' => 'BLEYDZ wallet top-up',
+                'metadata' => [
+                    'reference' => $topUp->reference,
+                    'wallet_top_up_id' => $topUp->id,
+                    'user_id' => $actor->id,
+                ],
+            ]);
+        } catch (ValidationException $exception) {
+            $topUp->update([
+                'status' => WalletTopUp::STATUS_FAILED,
+                'provider_payload' => ['error' => $exception->errors()],
+            ]);
+
+            throw $exception;
+        }
+
+        $attributes = (array) ($response['data']['attributes'] ?? []);
+        $topUp = $topUp->fresh(['user', 'wallet']);
+        $topUp->fill([
+            'provider_checkout_id' => (string) ($response['data']['id'] ?? ''),
+            'provider_payload' => $response,
+        ])->save();
+
+        $topUp->checkout_url = (string) ($attributes['checkout_url'] ?? '');
+
+        return $topUp;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function payMongoTopUpPaymentMethods(): array
+    {
+        $methods = config('services.paymongo.top_up_payment_methods', ['gcash', 'maya', 'qrph']);
+
+        if (! is_array($methods)) {
+            return ['gcash', 'maya', 'qrph'];
+        }
+
+        $normalized = array_values(array_filter(array_map(
+            static fn ($method): string => trim((string) $method),
+            $methods
+        )));
+
+        return $normalized === [] ? ['gcash', 'maya', 'qrph'] : $normalized;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    public function processPayMongoWebhook(array $payload): void
+    {
+        $eventType = (string) data_get($payload, 'data.attributes.type', data_get($payload, 'data.type', ''));
+
+        if ($eventType === '') {
+            return;
+        }
+
+        $checkoutTopUp = $this->findTopUpFromWebhookPayload($payload);
+
+        if (! $checkoutTopUp) {
+            return;
+        }
+
+        if (in_array($checkoutTopUp->status, [WalletTopUp::STATUS_PAID, WalletTopUp::STATUS_FAILED, WalletTopUp::STATUS_EXPIRED, WalletTopUp::STATUS_CANCELLED], true)) {
+            $checkoutTopUp->provider_payload = $payload;
+            $checkoutTopUp->save();
+
+            return;
+        }
+
+        if ($eventType === 'checkout_session.payment.paid') {
+            $this->markTopUpPaid($checkoutTopUp, $payload);
+            return;
+        }
+
+        if (in_array($eventType, ['checkout_session.expired', 'checkout_session.payment.failed', 'checkout_session.payment.cancelled'], true)) {
+            $checkoutTopUp->status = match ($eventType) {
+                'checkout_session.expired' => WalletTopUp::STATUS_EXPIRED,
+                'checkout_session.payment.cancelled' => WalletTopUp::STATUS_CANCELLED,
+                default => WalletTopUp::STATUS_FAILED,
+            };
+            $checkoutTopUp->provider_payload = $payload;
+            $checkoutTopUp->save();
+        }
+    }
+
+    public function reviewWithdrawal(
+        User $actor,
+        WalletWithdrawalRequest $withdrawal,
+        string $nextStatus,
+        ?string $adminNotes = null
+    ): WalletWithdrawalRequest {
+        $this->ensureAdmin($actor);
+
+        if (! in_array($nextStatus, [
+            WalletWithdrawalRequest::STATUS_APPROVED,
+            WalletWithdrawalRequest::STATUS_REJECTED,
+        ], true)) {
+            throw ValidationException::withMessages([
+                'status' => ['Unsupported withdrawal status.'],
+            ]);
+        }
+
+        return DB::transaction(function () use ($actor, $withdrawal, $nextStatus, $adminNotes): WalletWithdrawalRequest {
+            $lockedWithdrawal = WalletWithdrawalRequest::query()
+                ->whereKey($withdrawal->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($lockedWithdrawal->status !== WalletWithdrawalRequest::STATUS_PENDING) {
+                throw ValidationException::withMessages([
+                    'status' => ['Only pending withdrawal requests can be reviewed.'],
+                ]);
+            }
+
+            $lockedWithdrawal->status = $nextStatus;
+            $lockedWithdrawal->reviewed_by_user_id = $actor->id;
+            $lockedWithdrawal->reviewed_at = now();
+            $lockedWithdrawal->admin_notes = $adminNotes;
+
+            if ($nextStatus === WalletWithdrawalRequest::STATUS_APPROVED) {
+                $wallet = Wallet::query()
+                    ->whereKey($lockedWithdrawal->wallet_id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                if ($wallet->balance_bz_minor < $lockedWithdrawal->amount_bz_minor) {
+                    throw ValidationException::withMessages([
+                        'amount_bz' => ['Wallet balance is no longer sufficient for this withdrawal.'],
+                    ]);
+                }
+
+                $before = $wallet->balance_bz_minor;
+                $after = $before - $lockedWithdrawal->amount_bz_minor;
+
+                $wallet->balance_bz_minor = $after;
+                $wallet->save();
+
+                WalletTransaction::query()->create([
+                    'wallet_id' => $wallet->id,
+                    'user_id' => $lockedWithdrawal->user_id,
+                    'actor_user_id' => $actor->id,
+                    'type' => WalletTransaction::TYPE_DEBIT,
+                    'category' => WalletTransaction::CATEGORY_WITHDRAWAL,
+                    'amount_bz_minor' => $lockedWithdrawal->amount_bz_minor,
+                    'balance_before_bz_minor' => $before,
+                    'balance_after_bz_minor' => $after,
+                    'source_type' => WalletWithdrawalRequest::class,
+                    'source_id' => $lockedWithdrawal->id,
+                    'reference' => $this->reference('WDR'),
+                    'notes' => $adminNotes,
+                ]);
+            }
+
+            $lockedWithdrawal->save();
+
+            return $lockedWithdrawal->fresh(['user', 'reviewedByUser']);
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    public function approveWithdrawal(
+        User $actor,
+        WalletWithdrawalRequest $withdrawal,
+        array $payload,
+        UploadedFile $receipt
+    ): WalletWithdrawalRequest {
+        $this->ensureAdmin($actor);
+
+        $processedWithdrawal = DB::transaction(function () use ($actor, $withdrawal, $payload, $receipt): WalletWithdrawalRequest {
+            $lockedWithdrawal = WalletWithdrawalRequest::query()
+                ->whereKey($withdrawal->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($lockedWithdrawal->status !== WalletWithdrawalRequest::STATUS_PENDING) {
+                throw ValidationException::withMessages([
+                    'status' => ['Only pending withdrawal requests can be approved.'],
+                ]);
+            }
+
+            $wallet = Wallet::query()
+                ->whereKey($lockedWithdrawal->wallet_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($wallet->balance_bz_minor < $lockedWithdrawal->amount_bz_minor) {
+                throw ValidationException::withMessages([
+                    'amount_bz' => ['Wallet balance is no longer sufficient for this withdrawal.'],
+                ]);
+            }
+
+            $receiptPath = $receipt->store("wallet-withdrawal-receipts/{$lockedWithdrawal->id}", 'local');
+            $before = $wallet->balance_bz_minor;
+            $after = $before - $lockedWithdrawal->amount_bz_minor;
+
+            $wallet->balance_bz_minor = $after;
+            $wallet->save();
+
+            WalletTransaction::query()->create([
+                'wallet_id' => $wallet->id,
+                'user_id' => $lockedWithdrawal->user_id,
+                'actor_user_id' => $actor->id,
+                'type' => WalletTransaction::TYPE_DEBIT,
+                'category' => WalletTransaction::CATEGORY_WITHDRAWAL,
+                'amount_bz_minor' => $lockedWithdrawal->amount_bz_minor,
+                'balance_before_bz_minor' => $before,
+                'balance_after_bz_minor' => $after,
+                'source_type' => WalletWithdrawalRequest::class,
+                'source_id' => $lockedWithdrawal->id,
+                'reference' => $this->reference('WDR'),
+                'notes' => $payload['admin_notes'] ?? null,
+            ]);
+
+            $lockedWithdrawal->status = WalletWithdrawalRequest::STATUS_APPROVED;
+            $lockedWithdrawal->reviewed_by_user_id = $actor->id;
+            $lockedWithdrawal->reviewed_at = now();
+            $lockedWithdrawal->processed_at = now();
+            $lockedWithdrawal->payout_sender_name = $payload['payout_sender_name'];
+            $lockedWithdrawal->payout_sender_mobile = $payload['payout_sender_mobile'];
+            $lockedWithdrawal->payout_reference = $payload['payout_reference'] ?? null;
+            $lockedWithdrawal->payout_receipt_path = $receiptPath;
+            $lockedWithdrawal->admin_notes = $payload['admin_notes'] ?? null;
+            $lockedWithdrawal->rejection_reason = null;
+            $lockedWithdrawal->save();
+
+            return $lockedWithdrawal->fresh(['user', 'reviewedByUser']);
+        });
+
+        $processedWithdrawal->user?->notify(new WalletWithdrawalProcessedNotification($processedWithdrawal));
+
+        return $processedWithdrawal;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    public function rejectWithdrawal(
+        User $actor,
+        WalletWithdrawalRequest $withdrawal,
+        array $payload
+    ): WalletWithdrawalRequest {
+        $this->ensureAdmin($actor);
+
+        $processedWithdrawal = DB::transaction(function () use ($actor, $withdrawal, $payload): WalletWithdrawalRequest {
+            $lockedWithdrawal = WalletWithdrawalRequest::query()
+                ->whereKey($withdrawal->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($lockedWithdrawal->status !== WalletWithdrawalRequest::STATUS_PENDING) {
+                throw ValidationException::withMessages([
+                    'status' => ['Only pending withdrawal requests can be rejected.'],
+                ]);
+            }
+
+            $lockedWithdrawal->status = WalletWithdrawalRequest::STATUS_REJECTED;
+            $lockedWithdrawal->reviewed_by_user_id = $actor->id;
+            $lockedWithdrawal->reviewed_at = now();
+            $lockedWithdrawal->processed_at = now();
+            $lockedWithdrawal->rejection_reason = $payload['rejection_reason'];
+            $lockedWithdrawal->admin_notes = $payload['rejection_reason'];
+            $lockedWithdrawal->save();
+
+            return $lockedWithdrawal->fresh(['user', 'reviewedByUser']);
+        });
+
+        $processedWithdrawal->user?->notify(new WalletWithdrawalProcessedNotification($processedWithdrawal));
+
+        return $processedWithdrawal;
+    }
+
+    public function canViewWithdrawalReceipt(User $actor, WalletWithdrawalRequest $withdrawal): bool
+    {
+        return (int) $actor->id === (int) $withdrawal->user_id || $actor->hasRole('admin');
+    }
+
+    public function receiptResponse(User $actor, WalletWithdrawalRequest $withdrawal)
+    {
+        abort_if(! $this->canViewWithdrawalReceipt($actor, $withdrawal), Response::HTTP_FORBIDDEN);
+        abort_if(! $withdrawal->payout_receipt_path, Response::HTTP_NOT_FOUND);
+        abort_if(! Storage::disk('local')->exists($withdrawal->payout_receipt_path), Response::HTTP_NOT_FOUND);
+
+        return Storage::disk('local')->response($withdrawal->payout_receipt_path);
+    }
+
+    /**
+     * @return array<string, int|string>
+     */
+    public function overviewForAdmin(User $actor): array
+    {
+        $this->ensureAdmin($actor);
+
+        $pendingWithdrawalMinor = (int) WalletWithdrawalRequest::query()
+            ->where('status', WalletWithdrawalRequest::STATUS_PENDING)
+            ->sum('amount_bz_minor');
+        $approvedWithdrawalMinor = (int) WalletWithdrawalRequest::query()
+            ->where('status', WalletWithdrawalRequest::STATUS_APPROVED)
+            ->sum('amount_bz_minor');
+        $approvedWithdrawalNetMinor = (int) WalletWithdrawalRequest::query()
+            ->where('status', WalletWithdrawalRequest::STATUS_APPROVED)
+            ->sum('net_bz_minor');
+        $feesEarnedMinor = (int) WalletWithdrawalRequest::query()
+            ->where('status', WalletWithdrawalRequest::STATUS_APPROVED)
+            ->sum('fee_bz_minor');
+        $paidTopUpPhpMinor = (int) WalletTopUp::query()
+            ->where('status', WalletTopUp::STATUS_PAID)
+            ->sum('amount_php_minor');
+        $paidTopUpBzMinor = (int) WalletTopUp::query()
+            ->where('status', WalletTopUp::STATUS_PAID)
+            ->sum('amount_bz_minor');
+
+        return [
+            'wallets_total' => Wallet::query()->count(),
+            'pending_withdrawals_count' => WalletWithdrawalRequest::query()
+                ->where('status', WalletWithdrawalRequest::STATUS_PENDING)
+                ->count(),
+            'pending_withdrawals_bz' => WalletMoney::minorToDecimal($pendingWithdrawalMinor),
+            'approved_withdrawals_bz' => WalletMoney::minorToDecimal($approvedWithdrawalMinor),
+            'approved_withdrawals_net_bz' => WalletMoney::minorToDecimal($approvedWithdrawalNetMinor),
+            'withdrawal_fees_earned_bz' => WalletMoney::minorToDecimal($feesEarnedMinor),
+            'paid_topups_php' => WalletMoney::minorToDecimal($paidTopUpPhpMinor),
+            'paid_topups_bz' => WalletMoney::minorToDecimal($paidTopUpBzMinor),
+            'treasury_cash_in_php' => WalletMoney::minorToDecimal($paidTopUpPhpMinor),
+            'treasury_cash_out_php' => WalletMoney::minorToDecimal($approvedWithdrawalNetMinor),
+            'treasury_balance_php' => WalletMoney::minorToDecimal($paidTopUpPhpMinor - $approvedWithdrawalNetMinor),
+        ];
+    }
+
+    private function ensureAdmin(User $actor): void
+    {
+        abort_if(! $actor->hasRole('admin'), Response::HTTP_FORBIDDEN, 'Only admins can manage wallet transactions.');
+    }
+
+    private function reference(string $prefix): string
+    {
+        do {
+            $reference = $prefix.'-'.Str::upper(Str::random(8));
+        } while (
+            WalletTransaction::query()->where('reference', $reference)->exists()
+            || WalletTopUp::query()->where('reference', $reference)->exists()
+        );
+
+        return $reference;
+    }
+
+    private function markTopUpPaid(WalletTopUp $topUp, array $payload): void
+    {
+        DB::transaction(function () use ($topUp, $payload): void {
+            $lockedTopUp = WalletTopUp::query()
+                ->whereKey($topUp->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($lockedTopUp->status === WalletTopUp::STATUS_PAID) {
+                $lockedTopUp->provider_payload = $payload;
+                $lockedTopUp->save();
+
+                return;
+            }
+
+            $wallet = Wallet::query()
+                ->whereKey($lockedTopUp->wallet_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $before = $wallet->balance_bz_minor;
+            $after = $before + $lockedTopUp->amount_bz_minor;
+
+            $wallet->balance_bz_minor = $after;
+            $wallet->save();
+
+            WalletTransaction::query()->create([
+                'wallet_id' => $wallet->id,
+                'user_id' => $lockedTopUp->user_id,
+                'actor_user_id' => null,
+                'type' => WalletTransaction::TYPE_CREDIT,
+                'category' => WalletTransaction::CATEGORY_TOP_UP,
+                'amount_bz_minor' => $lockedTopUp->amount_bz_minor,
+                'balance_before_bz_minor' => $before,
+                'balance_after_bz_minor' => $after,
+                'source_type' => WalletTopUp::class,
+                'source_id' => $lockedTopUp->id,
+                'reference' => $this->reference('BLEYDPH'),
+                'notes' => 'PayMongo top-up credited.',
+            ]);
+
+            $lockedTopUp->status = WalletTopUp::STATUS_PAID;
+            $lockedTopUp->paid_at = now();
+            $lockedTopUp->provider_payload = $payload;
+            $lockedTopUp->provider_payment_id = (string) (data_get($payload, 'data.attributes.data.id') ?? data_get($payload, 'data.attributes.data.attributes.payment_id') ?? data_get($payload, 'data.attributes.data.attributes.payment_intent.id') ?? '');
+            $lockedTopUp->save();
+        });
+    }
+
+    private function findTopUpFromWebhookPayload(array $payload): ?WalletTopUp
+    {
+        $candidateReference = $this->findStringValue($payload, 'reference_number')
+            ?? $this->findStringValue($payload, 'reference');
+        $candidateCheckoutId = $this->findStringValue($payload, 'checkout_session_id');
+        $candidatePaymentId = $this->findStringValue($payload, 'payment_id');
+
+        if ($candidateCheckoutId !== null) {
+            $topUp = WalletTopUp::query()->where('provider_checkout_id', $candidateCheckoutId)->first();
+            if ($topUp) {
+                return $topUp;
+            }
+        }
+
+        if ($candidatePaymentId !== null) {
+            $topUp = WalletTopUp::query()->where('provider_payment_id', $candidatePaymentId)->first();
+            if ($topUp) {
+                return $topUp;
+            }
+        }
+
+        if ($candidateReference !== null) {
+            return WalletTopUp::query()->where('reference', $candidateReference)->first();
+        }
+
+        return null;
+    }
+
+    private function findStringValue(array $payload, string $needle): ?string
+    {
+        $queue = [$payload];
+
+        while ($queue !== []) {
+            $current = array_pop($queue);
+            if (! is_array($current)) {
+                continue;
+            }
+
+            foreach ($current as $key => $value) {
+                if ($key === $needle && is_string($value) && $value !== '') {
+                    return $value;
+                }
+
+                if (is_array($value)) {
+                    $queue[] = $value;
+                }
+            }
+        }
+
+        return null;
+    }
+}

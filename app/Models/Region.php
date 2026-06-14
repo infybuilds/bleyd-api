@@ -10,7 +10,12 @@ class Region extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'psgc_code',
+        'name',
+        'country_code',
+        'is_active',
+    ];
 
     /**
      * @return array<string, string>

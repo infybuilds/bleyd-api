@@ -7,14 +7,17 @@ use App\Models\Tournament;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentRegistration;
 use App\Models\User;
+use App\Services\Wallet\WalletMoney;
+use App\Services\Wallet\WalletService;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Response;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\ValidationException;
 
 class RegisterTournamentPlayerService
 {
     public function __construct(
         private readonly TournamentParticipationGateService $tournamentParticipationGateService,
+        private readonly WalletService $walletService,
     ) {}
 
     /**
@@ -25,7 +28,6 @@ class RegisterTournamentPlayerService
         User $actor,
         PlayerProfile $activeProfile,
         array $payload,
-        ?UploadedFile $paymentProofUpload = null,
     ): TournamentPlayer {
         $this->ensureUserCanJoinTournaments($actor);
         $this->ensureTournamentOpenForRegistration($tournament);
@@ -55,13 +57,6 @@ class RegisterTournamentPlayerService
             targetProfileId: $targetProfileId,
         );
 
-        $paymentProofPath = $this->resolvePaymentProofPath(
-            tournament: $tournament,
-            targetProfileId: $targetProfileId,
-            paymentProofUpload: $paymentProofUpload,
-            existingPath: $payload['payment_proof_path'] ?? null,
-        );
-
         $alreadyJoined = TournamentPlayer::query()
             ->where('tournament_id', $tournament->id)
             ->where('player_profile_id', $targetProfileId)
@@ -76,13 +71,10 @@ class RegisterTournamentPlayerService
         $payload['tournament_id'] = $tournament->id;
         $payload['user_id'] = $targetOwner->id;
         $payload['player_profile_id'] = $targetProfileId;
-        $payload['payment_proof_path'] = $paymentProofPath;
-        unset($payload['payment_proof_file']);
+        unset($payload['payment_proof_file'], $payload['payment_proof_path']);
 
         if (! $isOrganizer) {
             unset($payload['status'], $payload['check_in']);
-
-            $this->ensurePaymentProofProvided($registration, $paymentProofPath);
             $payload['status'] = $this->resolveSelfJoinStatus($registration);
         } elseif ($isSelfJoin) {
             unset($payload['status'], $payload['check_in']);
@@ -117,15 +109,43 @@ class RegisterTournamentPlayerService
 
         unset($payload['check_in']);
 
-        $player = $legacyProfilelessPlayer instanceof TournamentPlayer
-            ? $this->reconcileLegacyProfilelessAccountEntry(
-                legacyPlayer: $legacyProfilelessPlayer,
-                payload: $payload,
-            )
-            : TournamentPlayer::query()->create($payload);
-        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+        return DB::transaction(function () use (
+            $isSelfJoin,
+            $legacyProfilelessPlayer,
+            $payload,
+            $registration,
+            $targetOwner,
+            $tournament
+        ): TournamentPlayer {
+            $player = $legacyProfilelessPlayer instanceof TournamentPlayer
+                ? $this->reconcileLegacyProfilelessAccountEntry(
+                    legacyPlayer: $legacyProfilelessPlayer,
+                    payload: $payload,
+                )
+                : TournamentPlayer::query()->create($payload);
 
-        return $player;
+            if ($isSelfJoin && ($registration?->require_payment ?? false) === true) {
+                $feeAmountMinor = WalletMoney::decimalToMinor((string) ($registration->fee_amount ?? '0'));
+                if ($feeAmountMinor <= 0) {
+                    throw ValidationException::withMessages([
+                        'fee_amount' => ['Paid tournaments must define a registration fee greater than zero.'],
+                    ]);
+                }
+
+                $this->walletService->transferTournamentRegistrationFee(
+                    payer: $targetOwner,
+                    recipient: User::query()->findOrFail($tournament->organizer_user_id),
+                    amountMinor: $feeAmountMinor,
+                    sourceType: TournamentPlayer::class,
+                    sourceId: $player->id,
+                    notes: 'Tournament registration fee.',
+                );
+            }
+
+            $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+            return $player;
+        });
     }
 
     private function findLegacyProfilelessAccountEntry(
@@ -237,23 +257,6 @@ class RegisterTournamentPlayerService
         }
     }
 
-    private function ensurePaymentProofProvided(
-        ?TournamentRegistration $registration,
-        ?string $paymentProofPath,
-    ): void {
-        if (($registration?->require_payment ?? false) !== true) {
-            return;
-        }
-
-        if (is_string($paymentProofPath) && trim($paymentProofPath) !== '') {
-            return;
-        }
-
-        throw ValidationException::withMessages([
-            'payment_proof_file' => ['Payment proof is required for paid tournaments.'],
-        ]);
-    }
-
     private function isSelfJoinRegistration(
         User $actor,
         PlayerProfile $activeProfile,
@@ -267,27 +270,5 @@ class RegisterTournamentPlayerService
     private function resolveSelfJoinStatus(?TournamentRegistration $registration): string
     {
         return (bool) ($registration?->require_check_in ?? false) ? 'pending' : 'active';
-    }
-
-    private function resolvePaymentProofPath(
-        Tournament $tournament,
-        int $targetProfileId,
-        ?UploadedFile $paymentProofUpload,
-        mixed $existingPath,
-    ): ?string {
-        if ($paymentProofUpload instanceof UploadedFile) {
-            return $paymentProofUpload->store(
-                "tournament-payment-proofs/{$tournament->id}/{$targetProfileId}",
-                'public',
-            );
-        }
-
-        if (! is_string($existingPath)) {
-            return null;
-        }
-
-        $normalized = trim($existingPath);
-
-        return $normalized !== '' ? $normalized : null;
     }
 }

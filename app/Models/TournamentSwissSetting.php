@@ -10,7 +10,20 @@ class TournamentSwissSetting extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'tournament_id',
+        'points_match_win',
+        'points_match_tie',
+        'points_game_win',
+        'points_game_tie',
+        'points_bye',
+        'total_rounds',
+        'initial_total_rounds',
+        'ranking_mode',
+        'tie_break_1',
+        'tie_break_2',
+        'tie_break_3',
+    ];
 
     /**
      * @return array<string, string>

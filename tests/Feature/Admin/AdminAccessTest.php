@@ -5,6 +5,7 @@ namespace Tests\Feature\Admin;
 use App\Models\RankingBoard;
 use App\Models\RankingScore;
 use App\Models\RankingType;
+use App\Models\OrganizerGrant;
 use App\Models\TournamentRequest;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
@@ -82,6 +83,33 @@ class AdminAccessTest extends TestCase
         $this->patchJson("/api/v1/organizer-requests/{$request->id}", [
             'status' => 'declined',
         ])->assertOk();
+    }
+
+    public function test_approving_organizer_request_starts_quota_at_five_free_creations(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $requester = User::factory()->create();
+        $requester->assignRole('player');
+
+        $request = TournamentRequest::query()->create([
+            'requester_user_id' => (int) $requester->id,
+            'status' => 'for_verification',
+            'expires_on' => null,
+        ]);
+
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+        Sanctum::actingAs($admin);
+
+        $this->patchJson("/api/v1/organizer-requests/{$request->id}", [
+            'status' => 'approved',
+        ])->assertOk();
+
+        $grant = OrganizerGrant::query()->where('user_id', $requester->id)->firstOrFail();
+
+        $this->assertSame(5, (int) $grant->free_tournament_creations_remaining);
+        $this->assertTrue($requester->fresh()->hasRole('organizer'));
     }
 
     public function test_admin_can_apply_temporary_restriction_and_lift_it(): void

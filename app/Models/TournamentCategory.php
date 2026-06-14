@@ -10,7 +10,10 @@ class TournamentCategory extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'name',
+        'status',
+    ];
 
     public function tournaments(): HasMany
     {

@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\V1\AdminNewsController;
 use App\Http\Controllers\Api\V1\AdminRankingScoreController;
 use App\Http\Controllers\Api\V1\AdminSponsorController;
 use App\Http\Controllers\Api\V1\AdminUserController;
+use App\Http\Controllers\Api\V1\AdminWalletController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\AuthSummaryController;
 use App\Http\Controllers\Api\V1\BattleController;
@@ -16,6 +17,7 @@ use App\Http\Controllers\Api\V1\IncidentReportMessageController;
 use App\Http\Controllers\Api\V1\LocationController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\ParentRequestController;
+use App\Http\Controllers\Api\V1\PayMongoWebhookController;
 use App\Http\Controllers\Api\V1\PublicBladerProfileController;
 use App\Http\Controllers\Api\V1\PublicHomeController;
 use App\Http\Controllers\Api\V1\RankingController;
@@ -29,6 +31,7 @@ use App\Http\Controllers\Api\V1\TournamentRequestController;
 use App\Http\Controllers\Api\V1\TournamentRoundController;
 use App\Http\Controllers\Api\V1\TournamentStandingsController;
 use App\Http\Controllers\Api\V1\TournamentStationController;
+use App\Http\Controllers\Api\V1\WalletController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
@@ -77,6 +80,7 @@ Route::prefix('v1')->group(function (): void {
     Route::get('/tournaments/{tournament}/players', [TournamentPlayerController::class, 'index']);
     Route::get('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'show']);
     Route::get('/tournaments/{tournament}/standings', [TournamentStandingsController::class, 'show']);
+    Route::post('/webhooks/paymongo', [PayMongoWebhookController::class, 'handle']);
 
     Route::middleware(['auth:sanctum', 'verified', 'not_suspended'])->group(function (): void {
         Route::get('/incidents/reports', [IncidentReportController::class, 'index']);
@@ -103,6 +107,15 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/parent-requests', [ParentRequestController::class, 'store']);
         Route::delete('/parent-requests/{parentRequest}', [ParentRequestController::class, 'cancel']);
 
+        Route::get('/wallet', [WalletController::class, 'show']);
+        Route::get('/wallet/transactions', [WalletController::class, 'transactions']);
+        Route::get('/wallet/top-ups', [WalletController::class, 'topUps']);
+        Route::post('/wallet/top-ups', [WalletController::class, 'storeTopUp']);
+        Route::get('/wallet/withdrawals', [WalletController::class, 'withdrawals']);
+        Route::get('/wallet/withdrawals/{withdrawal}/receipt', [WalletController::class, 'withdrawalReceipt'])
+            ->name('wallet.withdrawals.receipt');
+        Route::post('/wallet/withdrawals', [WalletController::class, 'storeWithdrawal']);
+
         Route::middleware(['role:admin|moderator,sanctum'])->group(function (): void {
             Route::get('/request-images/{type}/{requestId}/{field}', [RequestImageController::class, 'show'])
                 ->whereIn('type', ['parent', 'organizer'])
@@ -118,6 +131,13 @@ Route::prefix('v1')->group(function (): void {
             Route::delete('/admin/rankings/scores/{score}', [AdminRankingScoreController::class, 'destroy']);
             Route::post('/admin/users/{user}/suspend', [AdminUserController::class, 'suspend']);
             Route::post('/admin/users/{user}/unsuspend', [AdminUserController::class, 'unsuspend']);
+            Route::get('/admin/wallet/overview', [AdminWalletController::class, 'overview']);
+            Route::get('/admin/wallet/top-ups', [AdminWalletController::class, 'topUps']);
+            Route::get('/admin/wallet/withdrawals', [AdminWalletController::class, 'withdrawals']);
+            Route::post('/admin/wallet/withdrawals/{withdrawal}/approve', [AdminWalletController::class, 'approveWithdrawal']);
+            Route::post('/admin/wallet/withdrawals/{withdrawal}/reject', [AdminWalletController::class, 'rejectWithdrawal']);
+            Route::get('/admin/wallet/settings', [AdminWalletController::class, 'settings']);
+            Route::patch('/admin/wallet/settings', [AdminWalletController::class, 'updateSettings']);
             Route::get('/organizer-requests', [TournamentRequestController::class, 'index']);
             Route::patch('/organizer-requests/{tournamentRequest}', [TournamentRequestController::class, 'review']);
         });

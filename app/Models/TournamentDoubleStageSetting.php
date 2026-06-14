@@ -10,7 +10,12 @@ class TournamentDoubleStageSetting extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'tournament_id',
+        'group_size',
+        'advance_per_group',
+        'group_stage_format_id',
+    ];
 
     public function tournament(): BelongsTo
     {

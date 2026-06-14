@@ -56,6 +56,40 @@ class UpsertTournamentRegistrationRequest extends FormRequest
                     'Registration fee can only be set during creation.'
                 );
             }
+
+            $feeType = $this->input('fee_type');
+            $feeAmount = $this->input('fee_amount');
+            $requirePayment = $this->boolean('require_payment');
+
+            if ($feeType === 'paid') {
+                if (! $this->exists('fee_amount') || ! is_numeric($feeAmount) || (float) $feeAmount <= 0) {
+                    $validator->errors()->add(
+                        'fee_amount',
+                        'Paid tournaments must have a registration fee greater than zero.'
+                    );
+                }
+
+                if (! $requirePayment) {
+                    $validator->errors()->add(
+                        'require_payment',
+                        'Paid tournaments must require payment.'
+                    );
+                }
+            }
+
+            if ($this->exists('fee_amount') && $feeType !== 'paid') {
+                $validator->errors()->add(
+                    'fee_amount',
+                    'Only paid tournaments may define a registration fee.'
+                );
+            }
+
+            if ($requirePayment && $feeType !== 'paid') {
+                $validator->errors()->add(
+                    'require_payment',
+                    'Only paid tournaments can require payment.'
+                );
+            }
         });
     }
 }

@@ -16,7 +16,11 @@ class UserAddress extends Model
 
     protected $keyType = 'int';
 
-    protected $guarded = [];
+    protected $fillable = [
+        'region_id',
+        'province_id',
+        'city_id',
+    ];
 
     public function user(): BelongsTo
     {

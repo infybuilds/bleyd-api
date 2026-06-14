@@ -97,6 +97,7 @@ class TournamentRegistrationApiTest extends TestCase
         $createResponse->assertCreated()
             ->assertJsonPath('data.tournament_id', $tournament->id)
             ->assertJsonPath('data.registration_type', 'open_signup')
+            ->assertJsonPath('data.fee_amount', '50.00')
             ->assertJsonPath('data.require_payment', true);
 
         $updateResponse = $this->patchJson("/api/v1/tournaments/{$tournament->id}/registrations", [
@@ -150,6 +151,28 @@ class TournamentRegistrationApiTest extends TestCase
             'fee_type' => 'paid',
             'require_payment' => 1,
         ]);
+    }
+
+    public function test_paid_registration_requires_a_positive_fee_amount(): void
+    {
+        $organizer = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Fee Validation Cup',
+            'status' => 'draft',
+        ]);
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->putJson("/api/v1/tournaments/{$tournament->id}/registrations", [
+            'registration_type' => 'open_signup',
+            'fee_type' => 'paid',
+            'require_payment' => true,
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['fee_amount']);
     }
 
     public function test_registration_validation_and_resource_shape_are_stable(): void

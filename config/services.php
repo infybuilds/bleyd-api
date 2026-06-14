@@ -35,4 +35,14 @@ return [
         ],
     ],
 
+    'paymongo' => [
+        'secret_key' => env('PAYMONGO_SECRET_KEY'),
+        'webhook_secret' => env('PAYMONGO_WEBHOOK_SECRET'),
+        'base_url' => env('PAYMONGO_BASE_URL', 'https://api.paymongo.com/v1'),
+        'top_up_payment_methods' => array_values(array_filter(array_map(
+            static fn (string $method): string => trim($method),
+            explode(',', (string) env('PAYMONGO_TOPUP_PAYMENT_METHODS', 'gcash,qrph'))
+        ))),
+    ],
+
 ];

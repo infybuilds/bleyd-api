@@ -1,0 +1,382 @@
+<?php
+
+namespace Tests\Feature\Api\V1;
+
+use App\Models\User;
+use App\Models\Wallet;
+use App\Models\WalletSetting;
+use App\Models\WalletTransaction;
+use App\Models\WalletTopUp;
+use App\Models\WalletWithdrawalRequest;
+use App\Notifications\WalletWithdrawalProcessedNotification;
+use Database\Seeders\RbacSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+class WalletApiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_authenticated_user_can_view_wallet(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+
+        Sanctum::actingAs($player);
+
+        $this->getJson('/api/v1/wallet')
+            ->assertOk()
+            ->assertJsonPath('data.user_id', $player->id)
+            ->assertJsonPath('data.balance_bz', '0.00')
+            ->assertJsonPath('data.available_bz', '0.00')
+            ->assertJsonPath('data.currency', 'BZ');
+
+        $this->assertDatabaseHas('wallets', [
+            'user_id' => $player->id,
+            'balance_bz_minor' => 0,
+        ]);
+    }
+
+    public function test_user_can_submit_withdrawal_with_configured_fee(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        $wallet = Wallet::query()->create([
+            'user_id' => $player->id,
+            'balance_bz_minor' => 100000,
+        ]);
+        WalletSetting::query()->create([
+            'key' => WalletSetting::WITHDRAWAL_FEE_RATE_PERCENT,
+            'value' => '2.5000',
+        ]);
+
+        Sanctum::actingAs($player);
+
+        $this->postJson('/api/v1/wallet/withdrawals', [
+            'amount_bz' => '100.00',
+            'gcash_account_name' => 'Juan Dela Cruz',
+            'gcash_mobile_number' => '09171234567',
+            'user_notes' => 'For weekly cashout',
+        ])
+            ->assertCreated()
+            ->assertJsonPath('data.status', WalletWithdrawalRequest::STATUS_PENDING)
+            ->assertJsonPath('data.amount_bz', '100.00')
+            ->assertJsonPath('data.fee_rate_percent', '2.5000')
+            ->assertJsonPath('data.fee_bz', '2.50')
+            ->assertJsonPath('data.net_bz', '97.50');
+
+        $this->assertDatabaseHas('wallet_withdrawal_requests', [
+            'wallet_id' => $wallet->id,
+            'user_id' => $player->id,
+            'amount_bz_minor' => 10000,
+            'fee_bz_minor' => 250,
+            'net_bz_minor' => 9750,
+            'status' => WalletWithdrawalRequest::STATUS_PENDING,
+        ]);
+
+        $this->getJson('/api/v1/wallet')
+            ->assertOk()
+            ->assertJsonPath('data.balance_bz', '1000.00')
+            ->assertJsonPath('data.reserved_bz', '100.00')
+            ->assertJsonPath('data.available_bz', '900.00');
+    }
+
+    public function test_pending_withdrawals_prevent_over_withdrawal(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        $wallet = Wallet::query()->create([
+            'user_id' => $player->id,
+            'balance_bz_minor' => 10000,
+        ]);
+        WalletWithdrawalRequest::query()->create([
+            'user_id' => $player->id,
+            'wallet_id' => $wallet->id,
+            'amount_bz_minor' => 8000,
+            'fee_rate_percent' => 0,
+            'fee_bz_minor' => 0,
+            'net_bz_minor' => 8000,
+            'gcash_account_name' => 'Juan Dela Cruz',
+            'gcash_mobile_number' => '09171234567',
+            'status' => WalletWithdrawalRequest::STATUS_PENDING,
+        ]);
+
+        Sanctum::actingAs($player);
+
+        $this->postJson('/api/v1/wallet/withdrawals', [
+            'amount_bz' => '30.00',
+            'gcash_account_name' => 'Juan Dela Cruz',
+            'gcash_mobile_number' => '09171234567',
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['amount_bz']);
+    }
+
+    public function test_user_can_create_top_up_checkout_with_configured_payment_methods(): void
+    {
+        $this->seed(RbacSeeder::class);
+        config([
+            'services.paymongo.secret_key' => 'test-secret',
+            'services.paymongo.top_up_payment_methods' => ['gcash', 'qrph'],
+        ]);
+
+        Http::fake([
+            '*' => Http::response([
+                'data' => [
+                    'id' => 'cs_test_123',
+                    'attributes' => [
+                        'checkout_url' => 'https://paymongo.test/checkout/cs_test_123',
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+
+        Sanctum::actingAs($player);
+
+        $this->postJson('/api/v1/wallet/top-ups', [
+            'amount_php' => '500.00',
+        ])
+            ->assertCreated()
+            ->assertJsonPath('data.provider_checkout_id', 'cs_test_123')
+            ->assertJsonPath('data.checkout_url', 'https://paymongo.test/checkout/cs_test_123');
+
+        Http::assertSent(function (Request $request): bool {
+            return $request->method() === 'POST'
+                && str_ends_with($request->url(), '/checkout_sessions')
+                && data_get($request->data(), 'data.attributes.payment_method_types') === ['gcash', 'qrph'];
+        });
+    }
+
+    public function test_admin_can_approve_withdrawal_and_debit_wallet_once(): void
+    {
+        $this->seed(RbacSeeder::class);
+        Notification::fake();
+        Storage::fake('local');
+
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        $wallet = Wallet::query()->create([
+            'user_id' => $player->id,
+            'balance_bz_minor' => 50000,
+        ]);
+        $withdrawal = WalletWithdrawalRequest::query()->create([
+            'user_id' => $player->id,
+            'wallet_id' => $wallet->id,
+            'amount_bz_minor' => 12500,
+            'fee_rate_percent' => 1.5,
+            'fee_bz_minor' => 188,
+            'net_bz_minor' => 12312,
+            'gcash_account_name' => 'Juan Dela Cruz',
+            'gcash_mobile_number' => '09171234567',
+            'status' => WalletWithdrawalRequest::STATUS_PENDING,
+        ]);
+
+        Sanctum::actingAs($admin);
+
+        $this->post("/api/v1/admin/wallet/withdrawals/{$withdrawal->id}/approve", [
+            'payout_sender_name' => 'Bleyd PH',
+            'payout_sender_mobile' => '+639171234567',
+            'payout_reference' => 'GCASH-123',
+            'admin_notes' => 'Sent via GCash.',
+            'payout_receipt' => UploadedFile::fake()->image('receipt.jpg'),
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.status', WalletWithdrawalRequest::STATUS_APPROVED)
+            ->assertJsonPath('data.payout_sender_name', 'Bleyd PH')
+            ->assertJsonPath('data.payout_sender_mobile', '+639171234567')
+            ->assertJsonPath('data.payout_reference', 'GCASH-123')
+            ->assertJsonPath('data.reviewed_by_user_id', $admin->id);
+
+        $storedWithdrawal = $withdrawal->fresh();
+        $this->assertNotNull($storedWithdrawal->payout_receipt_path);
+        Storage::disk('local')->assertExists($storedWithdrawal->payout_receipt_path);
+        Notification::assertSentTo($player, WalletWithdrawalProcessedNotification::class);
+
+        $this->assertDatabaseHas('wallets', [
+            'id' => $wallet->id,
+            'balance_bz_minor' => 37500,
+        ]);
+        $this->assertDatabaseHas('wallet_transactions', [
+            'wallet_id' => $wallet->id,
+            'user_id' => $player->id,
+            'actor_user_id' => $admin->id,
+            'type' => WalletTransaction::TYPE_DEBIT,
+            'category' => WalletTransaction::CATEGORY_WITHDRAWAL,
+            'amount_bz_minor' => 12500,
+            'balance_before_bz_minor' => 50000,
+            'balance_after_bz_minor' => 37500,
+        ]);
+
+        $this->postJson("/api/v1/admin/wallet/withdrawals/{$withdrawal->id}/reject", [
+            'rejection_reason' => 'Already processed.',
+        ])->assertUnprocessable();
+    }
+
+    public function test_non_admin_cannot_access_admin_wallet_endpoints(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+
+        Sanctum::actingAs($player);
+
+        $this->getJson('/api/v1/admin/wallet/overview')->assertForbidden();
+        $this->getJson('/api/v1/admin/wallet/withdrawals')->assertForbidden();
+        $this->patchJson('/api/v1/admin/wallet/settings', [
+            'withdrawal_fee_rate_percent' => 3,
+        ])->assertForbidden();
+    }
+
+    public function test_admin_can_update_wallet_settings(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+
+        Sanctum::actingAs($admin);
+
+        $this->patchJson('/api/v1/admin/wallet/settings', [
+            'withdrawal_fee_rate_percent' => 4.25,
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.withdrawal_fee_rate_percent', '4.2500');
+
+        $this->getJson('/api/v1/admin/wallet/settings')
+            ->assertOk()
+            ->assertJsonPath('data.withdrawal_fee_rate_percent', '4.2500');
+    }
+
+    public function test_admin_wallet_overview_includes_treasury_summary(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+
+        Sanctum::actingAs($admin);
+
+        $this->getJson('/api/v1/admin/wallet/overview')
+            ->assertOk()
+            ->assertJsonPath('data.treasury_cash_in_php', '0.00')
+            ->assertJsonPath('data.treasury_cash_out_php', '0.00')
+            ->assertJsonPath('data.treasury_balance_php', '0.00')
+            ->assertJsonPath('data.withdrawal_fees_earned_bz', '0.00');
+    }
+
+    public function test_paymongo_webhook_rejects_invalid_signature(): void
+    {
+        $this->seed(RbacSeeder::class);
+        config(['services.paymongo.webhook_secret' => 'test-secret']);
+
+        $body = json_encode([
+            'data' => [
+                'attributes' => [
+                    'type' => 'checkout_session.payment.paid',
+                ],
+            ],
+        ]);
+
+        $this->call(
+            'POST',
+            '/api/v1/webhooks/paymongo',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_PAYMONGO_SIGNATURE' => 'invalid-signature',
+            ],
+            $body
+        )->assertUnauthorized();
+    }
+
+    public function test_paymongo_webhook_credits_wallet_when_signature_is_valid(): void
+    {
+        $this->seed(RbacSeeder::class);
+        config(['services.paymongo.webhook_secret' => 'test-secret']);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        $wallet = Wallet::query()->create([
+            'user_id' => $player->id,
+            'balance_bz_minor' => 1000,
+        ]);
+        $topUp = WalletTopUp::query()->create([
+            'user_id' => $player->id,
+            'wallet_id' => $wallet->id,
+            'amount_php_minor' => 2500,
+            'amount_bz_minor' => 2500,
+            'status' => WalletTopUp::STATUS_PENDING,
+            'reference' => 'BLEYDPH-TEST-123',
+            'provider' => 'paymongo',
+            'provider_checkout_id' => 'cs_test_123',
+        ]);
+
+        $payload = [
+            'data' => [
+                'attributes' => [
+                    'type' => 'checkout_session.payment.paid',
+                    'reference_number' => $topUp->reference,
+                    'data' => [
+                        'id' => 'pay_test_123',
+                    ],
+                ],
+            ],
+        ];
+        $body = json_encode($payload);
+
+        $this->call(
+            'POST',
+            '/api/v1/webhooks/paymongo',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_PAYMONGO_SIGNATURE' => hash_hmac('sha256', $body, 'test-secret'),
+            ],
+            $body
+        )->assertOk();
+
+        $this->assertDatabaseHas('wallet_top_ups', [
+            'id' => $topUp->id,
+            'status' => WalletTopUp::STATUS_PAID,
+            'provider_payment_id' => 'pay_test_123',
+        ]);
+
+        $this->assertDatabaseHas('wallets', [
+            'id' => $wallet->id,
+            'balance_bz_minor' => 3500,
+        ]);
+
+        $this->assertDatabaseHas('wallet_transactions', [
+            'wallet_id' => $wallet->id,
+            'user_id' => $player->id,
+            'type' => WalletTransaction::TYPE_CREDIT,
+            'category' => WalletTransaction::CATEGORY_TOP_UP,
+            'amount_bz_minor' => 2500,
+            'balance_before_bz_minor' => 1000,
+            'balance_after_bz_minor' => 3500,
+        ]);
+    }
+}

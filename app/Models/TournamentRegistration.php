@@ -10,7 +10,20 @@ class TournamentRegistration extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'tournament_id',
+        'registration_type',
+        'fee_type',
+        'fee_amount',
+        'require_payment',
+        'require_check_in',
+        'check_in_duration',
+        'check_in_admin_only',
+        'check_in_closed_at',
+        'is_tentative',
+        'timezone',
+        'registration_start_at',
+    ];
 
     /**
      * @return array<string, string>

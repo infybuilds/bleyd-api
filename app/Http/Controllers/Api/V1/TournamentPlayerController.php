@@ -66,7 +66,6 @@ class TournamentPlayerController extends Controller
             actor: $actor,
             activeProfile: $activeProfile,
             payload: $payload,
-            paymentProofUpload: $request->file('payment_proof_file'),
         );
 
         return (new TournamentPlayerResource($player))

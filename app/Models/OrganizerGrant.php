@@ -10,7 +10,14 @@ class OrganizerGrant extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'user_id',
+        'source_request_id',
+        'status',
+        'valid_until',
+        'last_renewed_at',
+        'free_tournament_creations_remaining',
+    ];
 
     /**
      * @return array<string, string>
@@ -20,6 +27,7 @@ class OrganizerGrant extends Model
         return [
             'valid_until' => 'date',
             'last_renewed_at' => 'datetime',
+            'free_tournament_creations_remaining' => 'integer',
         ];
     }
 
@@ -33,4 +41,3 @@ class OrganizerGrant extends Model
         return $this->belongsTo(TournamentRequest::class, 'source_request_id');
     }
 }
-

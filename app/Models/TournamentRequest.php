@@ -10,7 +10,13 @@ class TournamentRequest extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'requester_user_id',
+        'status',
+        'expires_on',
+        'id_front_image',
+        'id_back_image',
+    ];
 
     /**
      * @return array<string, string>

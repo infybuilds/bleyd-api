@@ -2,6 +2,7 @@
 
 namespace App\Services\Auth;
 
+use App\Models\OrganizerGrant;
 use App\Models\PlayerProfile;
 use App\Models\ChildProfile;
 use App\Models\ParentRequest;
@@ -12,6 +13,8 @@ use Illuminate\Support\Facades\Schema;
 
 class UserCapabilitiesService
 {
+    private const TOURNAMENT_CREATION_FEE_BZ = 25;
+
     public function isChildProfileFeatureAvailable(): bool
     {
         try {
@@ -79,6 +82,13 @@ class UserCapabilitiesService
         }
 
         return $this->hasActiveOrganizerGrant($user);
+    }
+
+    public function freeTournamentCreationsRemainingFor(User $user): int
+    {
+        $grant = $this->activeOrganizerGrantFor($user);
+
+        return max(0, (int) ($grant?->free_tournament_creations_remaining ?? 0));
     }
 
     public function isOrganizerRequestRoleEligible(User $user): bool
@@ -206,6 +216,8 @@ class UserCapabilitiesService
                 'can_review_parent_requests' => false,
                 'is_parent' => false,
                 'can_view_children' => false,
+                'free_tournament_creations_remaining' => 0,
+                'tournament_creation_fee_bz' => self::TOURNAMENT_CREATION_FEE_BZ,
             ];
         }
 
@@ -254,6 +266,8 @@ class UserCapabilitiesService
             'can_review_parent_requests' => $this->canReviewParentRequests($user, $activeProfile),
             'is_parent' => $isParent,
             'can_view_children' => $canUseChildProfileFeatures && $isParent,
+            'free_tournament_creations_remaining' => $this->freeTournamentCreationsRemainingFor($user),
+            'tournament_creation_fee_bz' => self::TOURNAMENT_CREATION_FEE_BZ,
         ];
     }
 
@@ -271,12 +285,30 @@ class UserCapabilitiesService
 
     private function hasActiveOrganizerGrant(User $user): bool
     {
+        $grant = $this->activeOrganizerGrantFor($user);
+
+        return $grant !== null
+            && $grant->valid_until !== null
+            && $grant->valid_until->gte(now()->startOfDay());
+    }
+
+    private function activeOrganizerGrantFor(User $user): ?OrganizerGrant
+    {
         $grant = $user->organizerGrant()->first();
         $today = now()->startOfDay();
 
-        return $grant !== null
-            && $grant->status === 'active'
-            && $grant->valid_until !== null
-            && $grant->valid_until->gte($today);
+        if (! $grant) {
+            return null;
+        }
+
+        if ($grant->status !== 'active') {
+            return null;
+        }
+
+        if ($grant->valid_until === null || $grant->valid_until->lt($today)) {
+            return null;
+        }
+
+        return $grant;
     }
 }

@@ -23,7 +23,16 @@ class ParentRequest extends Model
 
     public const STATUS_CANCELLED = 'cancelled';
 
-    protected $guarded = [];
+    protected $fillable = [
+        'requester_user_id',
+        'request_type',
+        'requested_additional_slots',
+        'status',
+        'reviewed_by_user_id',
+        'reviewed_at',
+        'id_front_image',
+        'id_back_image',
+    ];
 
     /**
      * @return array<string, string>

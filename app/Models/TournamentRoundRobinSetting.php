@@ -10,7 +10,19 @@ class TournamentRoundRobinSetting extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'tournament_id',
+        'rounds_per_opponent',
+        'ranking_mode',
+        'points_match_win',
+        'points_match_tie',
+        'points_game_win',
+        'points_game_tie',
+        'points_bye',
+        'tie_break_1',
+        'tie_break_2',
+        'tie_break_3',
+    ];
 
     /**
      * @return array<string, string>

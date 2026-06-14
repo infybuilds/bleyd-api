@@ -11,12 +11,16 @@ use App\Models\TournamentRoundRobinSetting;
 use App\Models\TournamentSwissSetting;
 use App\Models\TournamentType;
 use App\Models\User;
+use App\Services\Wallet\WalletService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class CreateTournamentService
 {
+    private const TOURNAMENT_CREATION_FEE_MINOR = 2500;
+
     private const DEFAULT_SWISS_RANKING_MODE = 'standings_points';
 
     private const DEFAULT_SWISS_TIE_BREAKS = [
@@ -61,6 +65,10 @@ class CreateTournamentService
         'double_stage_group_format_name',
     ];
 
+    public function __construct(
+        private readonly WalletService $walletService,
+    ) {}
+
     /**
      * @param  array<string, mixed>  $payload
      */
@@ -81,7 +89,7 @@ class CreateTournamentService
                 $created->save();
             }
 
-            $this->renewOrganizerGrant($user);
+            $this->applyOrganizerTournamentCreationPolicy($user, $created->id);
 
             return $created;
         });
@@ -227,7 +235,7 @@ class CreateTournamentService
         }
     }
 
-    private function renewOrganizerGrant(User $user): void
+    private function applyOrganizerTournamentCreationPolicy(User $user, int $tournamentId): void
     {
         /** @var OrganizerGrant|null $grant */
         $grant = OrganizerGrant::query()
@@ -236,7 +244,34 @@ class CreateTournamentService
             ->first();
 
         if (! $grant) {
-            return;
+            throw ValidationException::withMessages([
+                'organizer' => ['Organizer status is inactive or expired. Please re-apply as organizer.'],
+            ]);
+        }
+
+        if (
+            $grant->status !== 'active'
+            || ! $grant->valid_until
+            || $grant->valid_until->lt(now()->startOfDay())
+        ) {
+            throw ValidationException::withMessages([
+                'organizer' => ['Organizer status is inactive or expired. Please re-apply as organizer.'],
+            ]);
+        }
+
+        if ((int) $grant->free_tournament_creations_remaining > 0) {
+            $grant->free_tournament_creations_remaining = max(
+                0,
+                (int) $grant->free_tournament_creations_remaining - 1
+            );
+        } else {
+            $this->walletService->chargeTournamentCreationFee(
+                $user,
+                self::TOURNAMENT_CREATION_FEE_MINOR,
+                Tournament::class,
+                $tournamentId,
+                'Tournament creation fee.'
+            );
         }
 
         $grant->status = 'active';

@@ -25,6 +25,7 @@ class AdminOrganizerGrantResource extends JsonResource
             'status' => $this->status,
             'valid_until' => $this->valid_until,
             'last_renewed_at' => $this->last_renewed_at,
+            'free_tournament_creations_remaining' => (int) ($this->free_tournament_creations_remaining ?? 0),
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
             'is_active_now' => $isActiveNow,

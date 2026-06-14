@@ -111,15 +111,19 @@ class TournamentRequestController extends Controller
             $tournamentRequest->requesterUser?->assignRole($organizerRole);
 
             if ($tournamentRequest->requesterUser) {
-                OrganizerGrant::query()->updateOrCreate(
-                    ['user_id' => (int) $tournamentRequest->requesterUser->id],
-                    [
-                        'source_request_id' => (int) $tournamentRequest->id,
-                        'status' => 'active',
-                        'valid_until' => $payload['expires_on'] ?? now()->addDays(365)->toDateString(),
-                        'last_renewed_at' => now(),
-                    ]
-                );
+                $grant = OrganizerGrant::query()->firstOrNew([
+                    'user_id' => (int) $tournamentRequest->requesterUser->id,
+                ]);
+
+                if (! $grant->exists) {
+                    $grant->free_tournament_creations_remaining = 5;
+                }
+
+                $grant->source_request_id = (int) $tournamentRequest->id;
+                $grant->status = 'active';
+                $grant->valid_until = $payload['expires_on'] ?? now()->addDays(365)->toDateString();
+                $grant->last_renewed_at = now();
+                $grant->save();
             }
         }
 

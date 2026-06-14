@@ -1,0 +1,65 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\MorphTo;
+
+class WalletTransaction extends Model
+{
+    public const TYPE_CREDIT = 'credit';
+    public const TYPE_DEBIT = 'debit';
+
+    public const CATEGORY_TOP_UP = 'top_up';
+    public const CATEGORY_WITHDRAWAL = 'withdrawal';
+    public const CATEGORY_TOURNAMENT_CREATION = 'tournament_creation';
+    public const CATEGORY_TOURNAMENT_REGISTRATION = 'tournament_registration';
+
+    protected $fillable = [
+        'wallet_id',
+        'user_id',
+        'actor_user_id',
+        'type',
+        'category',
+        'amount_bz_minor',
+        'balance_before_bz_minor',
+        'balance_after_bz_minor',
+        'source_type',
+        'source_id',
+        'reference',
+        'notes',
+    ];
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'amount_bz_minor' => 'integer',
+            'balance_before_bz_minor' => 'integer',
+            'balance_after_bz_minor' => 'integer',
+        ];
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    public function wallet(): BelongsTo
+    {
+        return $this->belongsTo(Wallet::class);
+    }
+
+    public function actorUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'actor_user_id');
+    }
+
+    public function source(): MorphTo
+    {
+        return $this->morphTo();
+    }
+}

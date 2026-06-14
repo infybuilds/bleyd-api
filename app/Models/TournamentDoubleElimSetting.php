@@ -10,7 +10,11 @@ class TournamentDoubleElimSetting extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'tournament_id',
+        'split_participants',
+        'grand_finals_mode',
+    ];
 
     /**
      * @return array<string, string>

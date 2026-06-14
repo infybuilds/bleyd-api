@@ -12,7 +12,31 @@ class TournamentPlayer extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'tournament_id',
+        'user_id',
+        'player_profile_id',
+        'category_id',
+        'group_id',
+        'seed',
+        'status',
+        'wins',
+        'losses',
+        'draws',
+        'column_num',
+        'table_order',
+        'group_number',
+        'final_rank',
+        'eliminated',
+        'bracket',
+        'double_mode',
+        'double_win',
+        'double_lose',
+        'score',
+        'checked_in_at',
+        'checked_in_by',
+        'payment_proof_path',
+    ];
 
     /**
      * @return array<string, string>

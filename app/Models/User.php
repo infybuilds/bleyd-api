@@ -174,4 +174,24 @@ class User extends Authenticatable implements MustVerifyEmailContract
     {
         return $this->hasOne(PlayerProfile::class, 'user_id');
     }
+
+    public function wallet(): HasOne
+    {
+        return $this->hasOne(Wallet::class);
+    }
+
+    public function walletTransactions(): HasMany
+    {
+        return $this->hasMany(WalletTransaction::class);
+    }
+
+    public function walletTopUps(): HasMany
+    {
+        return $this->hasMany(WalletTopUp::class);
+    }
+
+    public function walletWithdrawalRequests(): HasMany
+    {
+        return $this->hasMany(WalletWithdrawalRequest::class);
+    }
 }

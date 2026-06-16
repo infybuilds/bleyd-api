@@ -49,9 +49,13 @@ class WalletService
 
     public function minimumTopUpPhpMinor(): int
     {
-        return WalletMoney::decimalToMinor(
+        $minimumTopUpPhpMinor = WalletMoney::decimalToMinor(
             $this->walletSettingValue(WalletSetting::MINIMUM_TOP_UP_PHP) ?? self::DEFAULT_MINIMUM_TOP_UP_PHP
         );
+
+        return $minimumTopUpPhpMinor > 0
+            ? $minimumTopUpPhpMinor
+            : WalletMoney::decimalToMinor(self::DEFAULT_MINIMUM_TOP_UP_PHP);
     }
 
     public function minimumTopUpPhp(): string

@@ -46,6 +46,31 @@ class WalletApiTest extends TestCase
         ]);
     }
 
+    public function test_wallet_minimum_top_up_falls_back_when_configured_value_is_zero(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        WalletSetting::query()->create([
+            'key' => WalletSetting::MINIMUM_TOP_UP_PHP,
+            'value' => '0.00',
+        ]);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+
+        Sanctum::actingAs($player);
+
+        $this->getJson('/api/v1/wallet')
+            ->assertOk()
+            ->assertJsonPath('data.minimum_top_up_php', '50.00');
+
+        $this->postJson('/api/v1/wallet/top-ups', [
+            'amount_php' => '25.00',
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['amount_php']);
+    }
+
     public function test_user_can_submit_withdrawal_with_configured_fee(): void
     {
         $this->seed(RbacSeeder::class);

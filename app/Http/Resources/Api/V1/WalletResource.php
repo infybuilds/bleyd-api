@@ -22,6 +22,7 @@ class WalletResource extends JsonResource
             'balance_bz' => WalletMoney::minorToDecimal((int) $this->balance_bz_minor),
             'available_bz' => WalletMoney::minorToDecimal($availableMinor),
             'reserved_bz' => WalletMoney::minorToDecimal($reservedMinor),
+            'minimum_top_up_php' => WalletMoney::minorToDecimal((int) ($this->minimum_top_up_php_minor ?? 0)),
             'currency' => 'BZ',
             'conversion_rate' => [
                 'php' => '1.00',

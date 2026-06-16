@@ -37,6 +37,7 @@ class WalletApiTest extends TestCase
             ->assertJsonPath('data.user_id', $player->id)
             ->assertJsonPath('data.balance_bz', '0.00')
             ->assertJsonPath('data.available_bz', '0.00')
+            ->assertJsonPath('data.minimum_top_up_php', '50.00')
             ->assertJsonPath('data.currency', 'BZ');
 
         $this->assertDatabaseHas('wallets', [
@@ -132,6 +133,11 @@ class WalletApiTest extends TestCase
             'services.paymongo.top_up_payment_methods' => ['gcash', 'qrph'],
         ]);
 
+        WalletSetting::query()->create([
+            'key' => WalletSetting::MINIMUM_TOP_UP_PHP,
+            'value' => '75.00',
+        ]);
+
         Http::fake([
             '*' => Http::response([
                 'data' => [
@@ -160,6 +166,26 @@ class WalletApiTest extends TestCase
                 && str_ends_with($request->url(), '/checkout_sessions')
                 && data_get($request->data(), 'data.attributes.payment_method_types') === ['gcash', 'qrph'];
         });
+    }
+
+    public function test_user_cannot_submit_top_up_below_configured_minimum(): void
+    {
+        $this->seed(RbacSeeder::class);
+        WalletSetting::query()->create([
+            'key' => WalletSetting::MINIMUM_TOP_UP_PHP,
+            'value' => '75.00',
+        ]);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+
+        Sanctum::actingAs($player);
+
+        $this->postJson('/api/v1/wallet/top-ups', [
+            'amount_php' => '50.00',
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['amount_php']);
     }
 
     public function test_admin_can_approve_withdrawal_and_debit_wallet_once(): void
@@ -243,6 +269,7 @@ class WalletApiTest extends TestCase
         $this->getJson('/api/v1/admin/wallet/withdrawals')->assertForbidden();
         $this->patchJson('/api/v1/admin/wallet/settings', [
             'withdrawal_fee_rate_percent' => 3,
+            'minimum_top_up_php' => 100,
         ])->assertForbidden();
     }
 
@@ -257,13 +284,16 @@ class WalletApiTest extends TestCase
 
         $this->patchJson('/api/v1/admin/wallet/settings', [
             'withdrawal_fee_rate_percent' => 4.25,
+            'minimum_top_up_php' => 125,
         ])
             ->assertOk()
-            ->assertJsonPath('data.withdrawal_fee_rate_percent', '4.2500');
+            ->assertJsonPath('data.withdrawal_fee_rate_percent', '4.2500')
+            ->assertJsonPath('data.minimum_top_up_php', '125.00');
 
         $this->getJson('/api/v1/admin/wallet/settings')
             ->assertOk()
-            ->assertJsonPath('data.withdrawal_fee_rate_percent', '4.2500');
+            ->assertJsonPath('data.withdrawal_fee_rate_percent', '4.2500')
+            ->assertJsonPath('data.minimum_top_up_php', '125.00');
     }
 
     public function test_admin_wallet_overview_includes_treasury_summary(): void

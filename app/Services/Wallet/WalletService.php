@@ -20,6 +20,8 @@ use Illuminate\Validation\ValidationException;
 
 class WalletService
 {
+    private const DEFAULT_MINIMUM_TOP_UP_PHP = '50.00';
+
     public function __construct(
         private readonly PayMongoService $payMongoService
     ) {}
@@ -34,18 +36,34 @@ class WalletService
 
     public function withdrawalFeeRatePercent(): float
     {
-        $setting = WalletSetting::query()
-            ->where('key', WalletSetting::WITHDRAWAL_FEE_RATE_PERCENT)
-            ->first();
-
-        return max(0.0, (float) ($setting?->value ?? 0));
+        return max(0.0, (float) ($this->walletSettingValue(WalletSetting::WITHDRAWAL_FEE_RATE_PERCENT) ?? 0));
     }
 
     public function updateWithdrawalFeeRatePercent(float $rate): WalletSetting
     {
-        return WalletSetting::query()->updateOrCreate(
-            ['key' => WalletSetting::WITHDRAWAL_FEE_RATE_PERCENT],
-            ['value' => number_format(max(0.0, $rate), 4, '.', '')]
+        return $this->updateWalletSetting(
+            WalletSetting::WITHDRAWAL_FEE_RATE_PERCENT,
+            number_format(max(0.0, $rate), 4, '.', '')
+        );
+    }
+
+    public function minimumTopUpPhpMinor(): int
+    {
+        return WalletMoney::decimalToMinor(
+            $this->walletSettingValue(WalletSetting::MINIMUM_TOP_UP_PHP) ?? self::DEFAULT_MINIMUM_TOP_UP_PHP
+        );
+    }
+
+    public function minimumTopUpPhp(): string
+    {
+        return WalletMoney::minorToDecimal($this->minimumTopUpPhpMinor());
+    }
+
+    public function updateMinimumTopUpPhp(float $amountPhp): WalletSetting
+    {
+        return $this->updateWalletSetting(
+            WalletSetting::MINIMUM_TOP_UP_PHP,
+            number_format(max(0.01, $amountPhp), 2, '.', '')
         );
     }
 
@@ -273,10 +291,13 @@ class WalletService
     public function createTopUpCheckout(User $actor, array $payload): WalletTopUp
     {
         $amountPhpMinor = WalletMoney::decimalToMinor($payload['amount_php']);
+        $minimumTopUpPhpMinor = $this->minimumTopUpPhpMinor();
 
-        if ($amountPhpMinor <= 0) {
+        if ($amountPhpMinor < $minimumTopUpPhpMinor) {
             throw ValidationException::withMessages([
-                'amount_php' => ['Top-up amount must be greater than zero.'],
+                'amount_php' => [
+                    'Top-up amount must be at least PHP '.WalletMoney::minorToDecimal($minimumTopUpPhpMinor).'.',
+                ],
             ]);
         }
 
@@ -351,6 +372,21 @@ class WalletService
         )));
 
         return $normalized === [] ? ['gcash', 'maya', 'qrph'] : $normalized;
+    }
+
+    private function walletSettingValue(string $key): ?string
+    {
+        return WalletSetting::query()
+            ->where('key', $key)
+            ->value('value');
+    }
+
+    private function updateWalletSetting(string $key, string $value): WalletSetting
+    {
+        return WalletSetting::query()->updateOrCreate(
+            ['key' => $key],
+            ['value' => $value]
+        );
     }
 
     /**

@@ -18,6 +18,7 @@ class UpdateWalletSettingsRequest extends FormRequest
     {
         return [
             'withdrawal_fee_rate_percent' => ['required', 'numeric', 'min:0', 'max:100'],
+            'minimum_top_up_php' => ['required', 'numeric', 'min:0.01', 'max:99999999.99'],
         ];
     }
 }

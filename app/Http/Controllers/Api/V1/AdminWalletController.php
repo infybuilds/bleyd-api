@@ -10,7 +10,6 @@ use App\Http\Requests\Api\V1\RejectWalletWithdrawalRequest;
 use App\Http\Requests\Api\V1\UpdateWalletSettingsRequest;
 use App\Http\Resources\Api\V1\WalletTopUpResource;
 use App\Http\Resources\Api\V1\WalletWithdrawalRequestResource;
-use App\Models\WalletSetting;
 use App\Models\WalletTopUp;
 use App\Models\WalletWithdrawalRequest;
 use App\Services\Wallet\WalletService;
@@ -112,6 +111,7 @@ class AdminWalletController extends Controller
                     '.',
                     ''
                 ),
+                'minimum_top_up_php' => $this->walletService->minimumTopUpPhp(),
             ],
         ]);
     }
@@ -122,14 +122,18 @@ class AdminWalletController extends Controller
         abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
         abort_if(! $actor->hasRole('admin'), Response::HTTP_FORBIDDEN);
 
-        $setting = $this->walletService->updateWithdrawalFeeRatePercent(
-            (float) $request->validated('withdrawal_fee_rate_percent')
+        $validated = $request->validated();
+        $withdrawalFeeRateSetting = $this->walletService->updateWithdrawalFeeRatePercent(
+            (float) $validated['withdrawal_fee_rate_percent']
+        );
+        $minimumTopUpSetting = $this->walletService->updateMinimumTopUpPhp(
+            (float) $validated['minimum_top_up_php']
         );
 
         return response()->json([
             'data' => [
-                'key' => WalletSetting::WITHDRAWAL_FEE_RATE_PERCENT,
-                'withdrawal_fee_rate_percent' => $setting->value,
+                'withdrawal_fee_rate_percent' => $withdrawalFeeRateSetting->value,
+                'minimum_top_up_php' => $minimumTopUpSetting->value,
             ],
         ]);
     }

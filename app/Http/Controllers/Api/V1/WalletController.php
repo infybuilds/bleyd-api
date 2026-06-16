@@ -34,6 +34,7 @@ class WalletController extends Controller
         $wallet = $this->walletService->walletFor($actor);
         $wallet->available_bz_minor = $this->walletService->availableBalanceMinorFor($actor);
         $wallet->reserved_bz_minor = $this->walletService->reservedWithdrawalMinorFor($actor);
+        $wallet->minimum_top_up_php_minor = $this->walletService->minimumTopUpPhpMinor();
 
         return new WalletResource($wallet);
     }

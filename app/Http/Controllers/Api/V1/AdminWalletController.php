@@ -123,17 +123,22 @@ class AdminWalletController extends Controller
         abort_if(! $actor->hasRole('admin'), Response::HTTP_FORBIDDEN);
 
         $validated = $request->validated();
-        $withdrawalFeeRateSetting = $this->walletService->updateWithdrawalFeeRatePercent(
+        $this->walletService->updateWithdrawalFeeRatePercent(
             (float) $validated['withdrawal_fee_rate_percent']
         );
-        $minimumTopUpSetting = $this->walletService->updateMinimumTopUpPhp(
+        $this->walletService->updateMinimumTopUpPhp(
             (float) $validated['minimum_top_up_php']
         );
 
         return response()->json([
             'data' => [
-                'withdrawal_fee_rate_percent' => $withdrawalFeeRateSetting->value,
-                'minimum_top_up_php' => $minimumTopUpSetting->value,
+                'withdrawal_fee_rate_percent' => number_format(
+                    $this->walletService->withdrawalFeeRatePercent(),
+                    4,
+                    '.',
+                    ''
+                ),
+                'minimum_top_up_php' => $this->walletService->minimumTopUpPhp(),
             ],
         ]);
     }

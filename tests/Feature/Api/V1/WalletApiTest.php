@@ -71,6 +71,28 @@ class WalletApiTest extends TestCase
             ->assertJsonValidationErrors(['amount_php']);
     }
 
+    public function test_wallet_minimum_top_up_uses_config_fallback_when_setting_is_missing(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        config(['wallet.minimum_top_up_php' => '125.00']);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+
+        Sanctum::actingAs($player);
+
+        $this->getJson('/api/v1/wallet')
+            ->assertOk()
+            ->assertJsonPath('data.minimum_top_up_php', '125.00');
+
+        $this->postJson('/api/v1/wallet/top-ups', [
+            'amount_php' => '75.00',
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['amount_php']);
+    }
+
     public function test_user_can_submit_withdrawal_with_configured_fee(): void
     {
         $this->seed(RbacSeeder::class);
@@ -564,6 +586,80 @@ class WalletApiTest extends TestCase
         $this->assertDatabaseHas('wallets', [
             'id' => $wallet->id,
             'balance_bz_minor' => 2000,
+        ]);
+    }
+
+    public function test_paymongo_webhook_credits_wallet_from_nested_event_payload(): void
+    {
+        $this->seed(RbacSeeder::class);
+        config(['services.paymongo.webhook_secret' => 'test-secret']);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        $wallet = Wallet::query()->create([
+            'user_id' => $player->id,
+            'balance_bz_minor' => 1000,
+        ]);
+        $topUp = WalletTopUp::query()->create([
+            'user_id' => $player->id,
+            'wallet_id' => $wallet->id,
+            'amount_php_minor' => 1500,
+            'amount_bz_minor' => 1500,
+            'status' => WalletTopUp::STATUS_PENDING,
+            'reference' => 'BLEYDPH-TEST-789',
+            'provider' => 'paymongo',
+            'provider_checkout_id' => 'cs_test_789',
+        ]);
+
+        $payload = [
+            'data' => [
+                'id' => 'evt_test_789',
+                'type' => 'event',
+                'attributes' => [
+                    'type' => 'checkout_session.payment.paid',
+                    'data' => [
+                        'id' => 'cs_test_789',
+                        'type' => 'checkout_session',
+                        'attributes' => [
+                            'status' => 'succeeded',
+                            'paid_at' => 1781421654,
+                            'payments' => [
+                                [
+                                    'id' => 'pay_test_789',
+                                ],
+                            ],
+                            'metadata' => [
+                                'wallet_top_up_id' => $topUp->id,
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+        $body = json_encode($payload);
+
+        $this->call(
+            'POST',
+            '/api/v1/webhooks/paymongo',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_PAYMONGO_SIGNATURE' => hash_hmac('sha256', $body, 'test-secret'),
+            ],
+            $body
+        )->assertOk();
+
+        $this->assertDatabaseHas('wallet_top_ups', [
+            'id' => $topUp->id,
+            'status' => WalletTopUp::STATUS_PAID,
+            'provider_payment_id' => 'pay_test_789',
+        ]);
+
+        $this->assertDatabaseHas('wallets', [
+            'id' => $wallet->id,
+            'balance_bz_minor' => 2500,
         ]);
     }
 }

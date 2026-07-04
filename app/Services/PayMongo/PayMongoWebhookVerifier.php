@@ -65,19 +65,23 @@ class PayMongoWebhookVerifier
      */
     private function providedSignatures(string $signatureHeader): array
     {
-        $parts = preg_split('/[,\s]+/', $signatureHeader, -1, PREG_SPLIT_NO_EMPTY);
+        $parts = preg_split('/[,\s;]+/', $signatureHeader, -1, PREG_SPLIT_NO_EMPTY);
         $signatures = [];
 
         foreach ($parts ?: [] as $part) {
             if (str_contains($part, '=')) {
                 [$key, $value] = array_pad(explode('=', $part, 2), 2, '');
-                if (in_array(strtolower(trim($key)), ['sig', 'signature', 'v1', 'hash'], true)) {
-                    $value = trim($value);
-                    if ($value !== '') {
-                        $signatures[] = $value;
-                    }
+                $normalizedKey = strtolower(trim($key));
+
+                if (in_array($normalizedKey, ['t', 'ts', 'timestamp'], true)) {
                     continue;
                 }
+
+                $value = trim($value);
+                if ($value !== '') {
+                    $signatures[] = $value;
+                }
+                continue;
             }
 
             $value = trim($part);
@@ -91,7 +95,7 @@ class PayMongoWebhookVerifier
 
     private function extractTimestamp(string $signatureHeader): ?string
     {
-        $parts = preg_split('/[,\s]+/', $signatureHeader, -1, PREG_SPLIT_NO_EMPTY);
+        $parts = preg_split('/[,\s;]+/', $signatureHeader, -1, PREG_SPLIT_NO_EMPTY);
 
         foreach ($parts ?: [] as $part) {
             if (! str_contains($part, '=')) {

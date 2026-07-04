@@ -20,15 +20,24 @@ class PayMongoWebhookController extends Controller
     {
         $rawBody = (string) $request->getContent();
         $signature = $request->header('Paymongo-Signature') ?? $request->header('X-Paymongo-Signature');
+        $isVerified = $this->webhookVerifier->verify($rawBody, $signature);
 
-        abort_if(
-            ! $this->webhookVerifier->verify($rawBody, $signature),
-            Response::HTTP_UNAUTHORIZED,
-            'Invalid PayMongo webhook signature.'
-        );
+        logger()->debug('PayMongo webhook received', [
+            'has_signature' => trim((string) $signature) !== '',
+            'signature_prefix' => substr(trim((string) $signature), 0, 24),
+            'body_length' => strlen($rawBody),
+            'verified' => $isVerified,
+        ]);
+
+        abort_if(! $isVerified, Response::HTTP_UNAUTHORIZED, 'Invalid PayMongo webhook signature.');
 
         $payload = $request->all();
         $this->walletService->processPayMongoWebhook(is_array($payload) ? $payload : []);
+
+        logger()->info('PayMongo webhook processed', [
+            'event_type' => (string) data_get($payload, 'data.attributes.type', data_get($payload, 'data.type', data_get($payload, 'type', ''))),
+            'resource_type' => (string) data_get($payload, 'type', data_get($payload, 'data.type', '')),
+        ]);
 
         return response()->json([
             'data' => [

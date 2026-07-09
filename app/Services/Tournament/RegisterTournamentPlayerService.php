@@ -9,8 +9,8 @@ use App\Models\TournamentRegistration;
 use App\Models\User;
 use App\Services\Wallet\WalletMoney;
 use App\Services\Wallet\WalletService;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class RegisterTournamentPlayerService
@@ -56,6 +56,12 @@ class RegisterTournamentPlayerService
             targetOwner: $targetOwner,
             targetProfileId: $targetProfileId,
         );
+
+        // PRD-11-B: the paid-join charge is based on OWNERSHIP, not which profile is
+        // "active". Whenever the actor owns the joined profile (their own account or their
+        // own child), the actor's wallet is charged — regardless of the active profile or
+        // whether the child id arrived via header or body.
+        $actorOwnsTarget = (int) $targetOwner->id === (int) $actor->id;
 
         $alreadyJoined = TournamentPlayer::query()
             ->where('tournament_id', $tournament->id)
@@ -110,7 +116,7 @@ class RegisterTournamentPlayerService
         unset($payload['check_in']);
 
         return DB::transaction(function () use (
-            $isSelfJoin,
+            $actorOwnsTarget,
             $legacyProfilelessPlayer,
             $payload,
             $registration,
@@ -124,7 +130,7 @@ class RegisterTournamentPlayerService
                 )
                 : TournamentPlayer::query()->create($payload);
 
-            if ($isSelfJoin && ($registration?->require_payment ?? false) === true) {
+            if ($actorOwnsTarget && ($registration?->require_payment ?? false) === true) {
                 $feeAmountMinor = WalletMoney::decimalToMinor((string) ($registration->fee_amount ?? '0'));
                 if ($feeAmountMinor <= 0) {
                     throw ValidationException::withMessages([

@@ -8,11 +8,11 @@ use App\Models\WalletSetting;
 use App\Models\WalletTopUp;
 use App\Models\WalletTransaction;
 use App\Models\WalletWithdrawalRequest;
-use App\Services\PayMongo\PayMongoService;
 use App\Notifications\WalletWithdrawalProcessedNotification;
+use App\Services\PayMongo\PayMongoService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Http\Response;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -95,8 +95,7 @@ class WalletService
         ?string $sourceType = null,
         ?int $sourceId = null,
         ?string $notes = null
-    ): void
-    {
+    ): void {
         if ($amountMinor <= 0) {
             return;
         }
@@ -140,7 +139,19 @@ class WalletService
         ?int $sourceId = null,
         ?string $notes = null
     ): void {
-        if ($amountMinor <= 0 || (int) $payer->id === (int) $recipient->id) {
+        if ($amountMinor <= 0) {
+            return;
+        }
+
+        if ((int) $payer->id === (int) $recipient->id) {
+            $this->recordSelfRegistrationTransfer(
+                user: $payer,
+                amountMinor: $amountMinor,
+                sourceType: $sourceType,
+                sourceId: $sourceId,
+                notes: $notes,
+            );
+
             return;
         }
 
@@ -204,6 +215,59 @@ class WalletService
                 'source_id' => $sourceId,
                 'reference' => $recipientReference,
                 'notes' => $notes ?? 'Tournament registration fee received.',
+            ]);
+        });
+    }
+
+    /**
+     * Record a paired, net-zero registration transfer when the payer and recipient are the
+     * same account (e.g. an organizer joining their own paid tournament, or a child of the
+     * organizer joining). The wallet balance is intentionally unchanged, but both legs are
+     * persisted so the join is always traceable rather than silently skipped.
+     */
+    private function recordSelfRegistrationTransfer(
+        User $user,
+        int $amountMinor,
+        ?string $sourceType = null,
+        ?int $sourceId = null,
+        ?string $notes = null
+    ): void {
+        DB::transaction(function () use ($user, $amountMinor, $sourceType, $sourceId, $notes): void {
+            $wallet = Wallet::query()
+                ->where('user_id', $user->id)
+                ->lockForUpdate()
+                ->first() ?? $this->walletFor($user);
+
+            $balance = $wallet->balance_bz_minor;
+
+            WalletTransaction::query()->create([
+                'wallet_id' => $wallet->id,
+                'user_id' => $user->id,
+                'actor_user_id' => $user->id,
+                'type' => WalletTransaction::TYPE_DEBIT,
+                'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
+                'amount_bz_minor' => $amountMinor,
+                'balance_before_bz_minor' => $balance,
+                'balance_after_bz_minor' => $balance,
+                'source_type' => $sourceType,
+                'source_id' => $sourceId,
+                'reference' => $this->reference('BLEYDPH'),
+                'notes' => $notes ?? 'Tournament registration fee (self-join, net zero).',
+            ]);
+
+            WalletTransaction::query()->create([
+                'wallet_id' => $wallet->id,
+                'user_id' => $user->id,
+                'actor_user_id' => $user->id,
+                'type' => WalletTransaction::TYPE_CREDIT,
+                'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
+                'amount_bz_minor' => $amountMinor,
+                'balance_before_bz_minor' => $balance,
+                'balance_after_bz_minor' => $balance,
+                'source_type' => $sourceType,
+                'source_id' => $sourceId,
+                'reference' => $this->reference('BLEYDPH'),
+                'notes' => $notes ?? 'Tournament registration fee received (self-join, net zero).',
             ]);
         });
     }
@@ -444,6 +508,7 @@ class WalletService
                     'checkout_id' => (string) data_get($checkoutResource, 'id', ''),
                     'reference_number' => (string) data_get($checkoutResource, 'attributes.reference_number', data_get($checkoutResource, 'metadata.reference', '')),
                 ]);
+
                 return;
             }
 
@@ -467,6 +532,7 @@ class WalletService
                 'checkout_id' => (string) data_get($checkoutResource, 'id', ''),
                 'reference_number' => (string) data_get($checkoutResource, 'attributes.reference_number', data_get($checkoutResource, 'metadata.reference', '')),
             ]);
+
             return;
         }
 
@@ -479,6 +545,7 @@ class WalletService
 
         if ($eventType === 'checkout_session.payment.paid') {
             $this->markTopUpPaid($checkoutTopUp, $payload);
+
             return;
         }
 

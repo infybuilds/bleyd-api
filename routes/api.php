@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\V1\AdminAnnouncementController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AdminNewsController;
 use App\Http\Controllers\Api\V1\AdminOrganizerGrantController;
+use App\Http\Controllers\Api\V1\AdminParentController;
 use App\Http\Controllers\Api\V1\AdminRankingScoreController;
 use App\Http\Controllers\Api\V1\AdminSponsorController;
 use App\Http\Controllers\Api\V1\AdminUserController;
@@ -126,6 +127,8 @@ Route::prefix('v1')->group(function (): void {
 
         Route::middleware(['role:admin,sanctum'])->group(function (): void {
             Route::get('/admin/overview', [AdminDashboardController::class, 'overview']);
+            Route::get('/admin/parents', [AdminParentController::class, 'index']);
+            Route::get('/admin/parents/{parent}', [AdminParentController::class, 'show']);
             Route::get('/admin/organizer-grants', [AdminDashboardController::class, 'organizerGrants']);
             Route::post('/admin/organizer-grants/{organizerGrant}/revoke', [AdminOrganizerGrantController::class, 'revoke']);
             Route::post('/admin/organizer-grants/{organizerGrant}/reactivate', [AdminOrganizerGrantController::class, 'reactivate']);

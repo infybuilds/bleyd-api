@@ -3,15 +3,23 @@
 namespace Database\Seeders;
 
 use App\Models\Battle;
+use App\Models\Tournament;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\Hash;
 
 class PlaywrightE2eSeeder extends Seeder
 {
     private const PLAYER_ONE_EMAIL = 'test.player01@bleyd.local';
+
     private const PLAYER_TWO_EMAIL = 'test.player02@bleyd.local';
+
+    private const ORGANIZER_EMAIL = 'test.organizer01@bleyd.local';
+
     private const HISTORICAL_BATTLE_CODE = 'E2E-HIST-01';
+
+    private const BROKEN_BANNER_SLUG = 'e2e-broken-banner';
 
     public function run(): void
     {
@@ -19,6 +27,20 @@ class PlaywrightE2eSeeder extends Seeder
             RbacSeeder::class,
             TestUsersSeeder::class,
         ]);
+
+        $admin = User::query()->updateOrCreate(
+            ['email' => 'test@example.com'],
+            [
+                'first_name' => 'Test',
+                'last_name' => 'User',
+                'gender' => 'do_not_specify',
+                'blader_name' => 'test_user',
+                'password' => Hash::make('password'),
+                'email_verified_at' => now(),
+            ],
+        );
+
+        $admin->assignRole('admin');
 
         /** @var PlayerProfileSyncService $profileSync */
         $profileSync = app(PlayerProfileSyncService::class);
@@ -31,6 +53,11 @@ class PlaywrightE2eSeeder extends Seeder
         /** @var User $playerTwo */
         $playerTwo = User::query()
             ->where('email', self::PLAYER_TWO_EMAIL)
+            ->firstOrFail();
+
+        /** @var User $organizer */
+        $organizer = User::query()
+            ->where('email', self::ORGANIZER_EMAIL)
             ->firstOrFail();
 
         $playerOneProfile = $profileSync->ensureAccountProfileFor($playerOne);
@@ -55,6 +82,18 @@ class PlaywrightE2eSeeder extends Seeder
                 'winner_validated' => true,
                 'challenger_validated' => true,
                 'result_conflict_count' => 0,
+            ],
+        );
+
+        // Tournament whose banner path points at a file that does not exist, so
+        // the banner <img> 404s. Exercises the PRD-08 onError placeholder fallback.
+        Tournament::query()->updateOrCreate(
+            ['slug' => self::BROKEN_BANNER_SLUG],
+            [
+                'organizer_user_id' => $organizer->id,
+                'title' => 'E2E Broken Banner Cup',
+                'status' => 'registration_open',
+                'banner_path' => 'tournament-banners/e2e/does-not-exist.png',
             ],
         );
     }

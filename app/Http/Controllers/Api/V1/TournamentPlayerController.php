@@ -246,9 +246,59 @@ class TournamentPlayerController extends Controller
             ]);
         }
 
+        $this->chargeAndActivatePendingPlayer($tournament, $player, $actor, 'Tournament registration fee (approved).');
+
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+        return new TournamentPlayerResource($player);
+    }
+
+    /**
+     * The invited user accepts an organizer-created invite of their own profile (PRD-11-B).
+     * Accepting charges the invited user's wallet (fails loudly if unfunded) and activates the
+     * entry. Declining is the player self-withdraw path (destroy) — nothing was charged, so
+     * nothing to refund.
+     */
+    public function accept(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+
+        abort_if(
+            (int) $player->user_id !== (int) $actor->id,
+            Response::HTTP_FORBIDDEN,
+            'You can only accept an invite for your own profile.'
+        );
+
+        if ($player->status !== 'pending') {
+            throw ValidationException::withMessages([
+                'status' => ['Only pending invites can be accepted.'],
+            ]);
+        }
+
+        $this->chargeAndActivatePendingPlayer($tournament, $player, $actor, 'Tournament registration fee (invite accepted).');
+
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+        return new TournamentPlayerResource($player);
+    }
+
+    /**
+     * Charge the invited/joining user (the profile owner) for a paid tournament — idempotent,
+     * fails loudly if the payer cannot cover it — and activate the entry. Shared by organizer
+     * approval (PRD-17) and invited-user acceptance (PRD-11-B).
+     */
+    private function chargeAndActivatePendingPlayer(
+        Tournament $tournament,
+        TournamentPlayer $player,
+        User $actor,
+        string $notes,
+    ): void {
         $registration = $tournament->registration()->first();
 
-        DB::transaction(function () use ($tournament, $player, $registration, $actor): void {
+        DB::transaction(function () use ($tournament, $player, $registration, $actor, $notes): void {
             if (($registration?->require_payment ?? false) === true) {
                 $alreadyCharged = WalletTransaction::query()
                     ->where('source_type', TournamentPlayer::class)
@@ -270,7 +320,7 @@ class TournamentPlayerController extends Controller
                         amountMinor: $feeMinor,
                         sourceType: TournamentPlayer::class,
                         sourceId: $player->id,
-                        notes: 'Tournament registration fee (approved).',
+                        notes: $notes,
                     );
                 }
             }
@@ -282,10 +332,6 @@ class TournamentPlayerController extends Controller
             }
             $player->save();
         });
-
-        $player->load(['playerProfile', 'category', 'checkedInByUser']);
-
-        return new TournamentPlayerResource($player);
     }
 
     /**

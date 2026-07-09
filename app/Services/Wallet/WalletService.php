@@ -132,6 +132,35 @@ class WalletService
         ]);
     }
 
+    /**
+     * Log a free-credit tournament creation (PRD-02) as a zero-amount, balance-neutral row so
+     * every creation — including those covered by a free grant — appears in the admin ledger.
+     */
+    public function recordFreeTournamentCreation(
+        User $actor,
+        ?string $sourceType = null,
+        ?int $sourceId = null,
+        ?string $notes = null
+    ): void {
+        $wallet = $this->walletFor($actor);
+        $balance = $wallet->balance_bz_minor;
+
+        WalletTransaction::query()->create([
+            'wallet_id' => $wallet->id,
+            'user_id' => $actor->id,
+            'actor_user_id' => $actor->id,
+            'type' => WalletTransaction::TYPE_DEBIT,
+            'category' => WalletTransaction::CATEGORY_TOURNAMENT_CREATION,
+            'amount_bz_minor' => 0,
+            'balance_before_bz_minor' => $balance,
+            'balance_after_bz_minor' => $balance,
+            'source_type' => $sourceType,
+            'source_id' => $sourceId,
+            'reference' => $this->reference('BLEYDPH'),
+            'notes' => $notes ?? 'Free creation credit used.',
+        ]);
+    }
+
     public function transferTournamentRegistrationFee(
         User $payer,
         User $recipient,
@@ -309,6 +338,43 @@ class WalletService
                 $morphTo->morphWith([TournamentPlayer::class => ['tournament']]);
             },
         ];
+    }
+
+    /**
+     * Admin-wide transactions ledger (PRD-02): all users' wallet transactions, filterable by
+     * category / type / user / reference / date range. Enriched + eager-loaded for traceability.
+     *
+     * @param  array<string, mixed>  $filters
+     */
+    public function paginateTransactionsForAdmin(User $actor, array $filters): LengthAwarePaginator
+    {
+        $this->ensureAdmin($actor);
+
+        $query = WalletTransaction::query()
+            ->with($this->transactionContextEagerLoads());
+
+        if (isset($filters['category'])) {
+            $query->where('category', (string) $filters['category']);
+        }
+        if (isset($filters['type'])) {
+            $query->where('type', (string) $filters['type']);
+        }
+        if (isset($filters['user_id'])) {
+            $query->where('user_id', (int) $filters['user_id']);
+        }
+        if (isset($filters['reference'])) {
+            $query->where('reference', (string) $filters['reference']);
+        }
+        if (isset($filters['from'])) {
+            $query->whereDate('created_at', '>=', $filters['from']);
+        }
+        if (isset($filters['to'])) {
+            $query->whereDate('created_at', '<=', $filters['to']);
+        }
+
+        return $query
+            ->orderByDesc('id')
+            ->paginate(max(1, min((int) ($filters['per_page'] ?? 25), 100)));
     }
 
     /**

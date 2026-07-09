@@ -144,6 +144,7 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/users/{user}/battles', [AdminUserActivityController::class, 'battles']);
             Route::get('/admin/users/{user}/tournaments', [AdminUserActivityController::class, 'tournaments']);
             Route::get('/admin/wallet/overview', [AdminWalletController::class, 'overview']);
+            Route::get('/admin/wallet/transactions', [AdminWalletController::class, 'transactions']);
             Route::get('/admin/wallet/top-ups', [AdminWalletController::class, 'topUps']);
             Route::get('/admin/wallet/withdrawals', [AdminWalletController::class, 'withdrawals']);
             Route::post('/admin/wallet/withdrawals/{withdrawal}/approve', [AdminWalletController::class, 'approveWithdrawal']);

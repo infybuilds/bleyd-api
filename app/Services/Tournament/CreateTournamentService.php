@@ -264,6 +264,13 @@ class CreateTournamentService
                 0,
                 (int) $grant->free_tournament_creations_remaining - 1
             );
+
+            // PRD-02: log the free-credit creation so it is auditable in the admin ledger.
+            $this->walletService->recordFreeTournamentCreation(
+                $user,
+                Tournament::class,
+                $tournamentId,
+            );
         } else {
             $this->walletService->chargeTournamentCreationFee(
                 $user,

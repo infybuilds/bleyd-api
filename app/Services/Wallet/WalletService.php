@@ -892,6 +892,16 @@ class WalletService
         $paidTopUpBzMinor = (int) WalletTopUp::query()
             ->where('status', WalletTopUp::STATUS_PAID)
             ->sum('amount_bz_minor');
+        // PRD-02: incoming BZ collected for tournament creation (organizer debits) and
+        // registration (amounts credited to organizers).
+        $creationCollectedMinor = (int) WalletTransaction::query()
+            ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_CREATION)
+            ->where('type', WalletTransaction::TYPE_DEBIT)
+            ->sum('amount_bz_minor');
+        $registrationCollectedMinor = (int) WalletTransaction::query()
+            ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION)
+            ->where('type', WalletTransaction::TYPE_CREDIT)
+            ->sum('amount_bz_minor');
 
         return [
             'wallets_total' => Wallet::query()->count(),
@@ -904,6 +914,8 @@ class WalletService
             'withdrawal_fees_earned_bz' => WalletMoney::minorToDecimal($feesEarnedMinor),
             'paid_topups_php' => WalletMoney::minorToDecimal($paidTopUpPhpMinor),
             'paid_topups_bz' => WalletMoney::minorToDecimal($paidTopUpBzMinor),
+            'tournament_creation_collected_bz' => WalletMoney::minorToDecimal($creationCollectedMinor),
+            'tournament_registration_collected_bz' => WalletMoney::minorToDecimal($registrationCollectedMinor),
             'treasury_cash_in_php' => WalletMoney::minorToDecimal($paidTopUpPhpMinor),
             'treasury_cash_out_php' => WalletMoney::minorToDecimal($approvedWithdrawalNetMinor),
             'treasury_balance_php' => WalletMoney::minorToDecimal($paidTopUpPhpMinor - $approvedWithdrawalNetMinor),

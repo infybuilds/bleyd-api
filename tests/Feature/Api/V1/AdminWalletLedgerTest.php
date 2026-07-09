@@ -91,6 +91,43 @@ class AdminWalletLedgerTest extends TestCase
         ]);
     }
 
+    public function test_overview_reports_creation_and_registration_collected_totals(): void
+    {
+        $organizer = User::factory()->create();
+        // Creation charge: a debit on the organizer.
+        $wallet = Wallet::query()->firstOrCreate(['user_id' => $organizer->id], ['balance_bz_minor' => 0]);
+        WalletTransaction::query()->create([
+            'wallet_id' => $wallet->id,
+            'user_id' => $organizer->id,
+            'actor_user_id' => $organizer->id,
+            'type' => WalletTransaction::TYPE_DEBIT,
+            'category' => WalletTransaction::CATEGORY_TOURNAMENT_CREATION,
+            'amount_bz_minor' => 4000,
+            'balance_before_bz_minor' => 4000,
+            'balance_after_bz_minor' => 0,
+            'reference' => 'BLEYDPH-CREATE',
+        ]);
+        // Registration credited to the organizer.
+        WalletTransaction::query()->create([
+            'wallet_id' => $wallet->id,
+            'user_id' => $organizer->id,
+            'actor_user_id' => $organizer->id,
+            'type' => WalletTransaction::TYPE_CREDIT,
+            'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
+            'amount_bz_minor' => 5000,
+            'balance_before_bz_minor' => 0,
+            'balance_after_bz_minor' => 5000,
+            'reference' => 'BLEYDPH-REG',
+        ]);
+
+        Sanctum::actingAs($this->admin());
+
+        $this->getJson('/api/v1/admin/wallet/overview')
+            ->assertOk()
+            ->assertJsonPath('data.tournament_creation_collected_bz', '40.00')
+            ->assertJsonPath('data.tournament_registration_collected_bz', '50.00');
+    }
+
     public function test_non_admin_cannot_read_ledger(): void
     {
         $player = User::factory()->create();

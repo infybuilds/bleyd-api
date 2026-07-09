@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\V1\AdminAnnouncementController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AdminNewsController;
+use App\Http\Controllers\Api\V1\AdminOrganizerGrantController;
 use App\Http\Controllers\Api\V1\AdminRankingScoreController;
 use App\Http\Controllers\Api\V1\AdminSponsorController;
 use App\Http\Controllers\Api\V1\AdminUserController;
@@ -126,6 +127,9 @@ Route::prefix('v1')->group(function (): void {
         Route::middleware(['role:admin,sanctum'])->group(function (): void {
             Route::get('/admin/overview', [AdminDashboardController::class, 'overview']);
             Route::get('/admin/organizer-grants', [AdminDashboardController::class, 'organizerGrants']);
+            Route::post('/admin/organizer-grants/{organizerGrant}/revoke', [AdminOrganizerGrantController::class, 'revoke']);
+            Route::post('/admin/organizer-grants/{organizerGrant}/reactivate', [AdminOrganizerGrantController::class, 'reactivate']);
+            Route::patch('/admin/organizer-grants/{organizerGrant}', [AdminOrganizerGrantController::class, 'update']);
             Route::get('/admin/rankings/boards/{board}/scores', [AdminRankingScoreController::class, 'index']);
             Route::patch('/admin/rankings/scores/{score}', [AdminRankingScoreController::class, 'update']);
             Route::delete('/admin/rankings/scores/{score}', [AdminRankingScoreController::class, 'destroy']);

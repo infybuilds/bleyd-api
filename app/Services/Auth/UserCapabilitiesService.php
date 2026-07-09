@@ -97,6 +97,13 @@ class UserCapabilitiesService
             return false;
         }
 
+        // A revoked organizer must be reinstated by an admin (PRD-06 §6) — they cannot
+        // self-reapply.
+        $grant = $user->organizerGrant()->first();
+        if ($grant !== null && $grant->status === OrganizerGrant::STATUS_REVOKED) {
+            return false;
+        }
+
         // A never-organizer or an expired/downgraded organizer (grant no longer active)
         // may apply or renew. Only an organizer with a currently-active grant is blocked
         // from re-applying (PRD-06).

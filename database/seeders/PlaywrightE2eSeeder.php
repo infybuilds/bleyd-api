@@ -6,11 +6,14 @@ use App\Models\Battle;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\Hash;
 
 class PlaywrightE2eSeeder extends Seeder
 {
     private const PLAYER_ONE_EMAIL = 'test.player01@bleyd.local';
+
     private const PLAYER_TWO_EMAIL = 'test.player02@bleyd.local';
+
     private const HISTORICAL_BATTLE_CODE = 'E2E-HIST-01';
 
     public function run(): void
@@ -19,6 +22,20 @@ class PlaywrightE2eSeeder extends Seeder
             RbacSeeder::class,
             TestUsersSeeder::class,
         ]);
+
+        $admin = User::query()->updateOrCreate(
+            ['email' => 'test@example.com'],
+            [
+                'first_name' => 'Test',
+                'last_name' => 'User',
+                'gender' => 'do_not_specify',
+                'blader_name' => 'test_user',
+                'password' => Hash::make('password'),
+                'email_verified_at' => now(),
+            ],
+        );
+
+        $admin->assignRole('admin');
 
         /** @var PlayerProfileSyncService $profileSync */
         $profileSync = app(PlayerProfileSyncService::class);

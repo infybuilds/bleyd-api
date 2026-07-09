@@ -86,7 +86,9 @@ class WalletTransactionResource extends JsonResource
             WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION => $title !== null
                 ? "Registration fee for {$title}"
                 : 'Tournament registration fee',
-            WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND => $title !== null
+            // String literal (not a constant) so this display logic does not depend on the
+            // refund category constant landing from the PRD-13 branch.
+            'tournament_registration_refund' => $title !== null
                 ? "Registration refund for {$title}"
                 : 'Tournament registration refund',
             WalletTransaction::CATEGORY_TOURNAMENT_CREATION => $title !== null

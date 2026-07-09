@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\V1\AdminOrganizerGrantController;
 use App\Http\Controllers\Api\V1\AdminParentController;
 use App\Http\Controllers\Api\V1\AdminRankingScoreController;
 use App\Http\Controllers\Api\V1\AdminSponsorController;
+use App\Http\Controllers\Api\V1\AdminUserActivityController;
 use App\Http\Controllers\Api\V1\AdminUserController;
 use App\Http\Controllers\Api\V1\AdminWalletController;
 use App\Http\Controllers\Api\V1\AuthController;
@@ -139,6 +140,9 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/users', [AdminUserController::class, 'index']);
             Route::post('/admin/users/{user}/suspend', [AdminUserController::class, 'suspend']);
             Route::post('/admin/users/{user}/unsuspend', [AdminUserController::class, 'unsuspend']);
+            Route::get('/admin/users/{user}/payments', [AdminUserActivityController::class, 'payments']);
+            Route::get('/admin/users/{user}/battles', [AdminUserActivityController::class, 'battles']);
+            Route::get('/admin/users/{user}/tournaments', [AdminUserActivityController::class, 'tournaments']);
             Route::get('/admin/wallet/overview', [AdminWalletController::class, 'overview']);
             Route::get('/admin/wallet/top-ups', [AdminWalletController::class, 'topUps']);
             Route::get('/admin/wallet/withdrawals', [AdminWalletController::class, 'withdrawals']);

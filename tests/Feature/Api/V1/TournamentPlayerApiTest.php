@@ -2,11 +2,13 @@
 
 namespace Tests\Feature\Api\V1;
 
+use App\Models\PlayerProfile;
 use App\Models\Tournament;
 use App\Models\TournamentCategory;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentRegistration;
 use App\Models\User;
+use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Role;
@@ -16,17 +18,20 @@ class TournamentPlayerApiTest extends TestCase
 {
     use RefreshDatabase;
 
-    protected function setUp(): void
+    /**
+     * Resolve a user's account PlayerProfile the same way the join flow does, so seeded
+     * players carry the player_profile_id the migrated (profile-actor) endpoints key on.
+     */
+    private function accountProfileFor(User $user): PlayerProfile
     {
-        parent::setUp();
-
-        $this->markTestSkipped('Temporarily disabled during player-profile actor migration.');
+        return app(PlayerProfileSyncService::class)->ensureAccountProfileFor($user);
     }
 
     public function test_can_list_and_show_tournament_players(): void
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
+        $profile = $this->accountProfileFor($playerUser);
         $category = TournamentCategory::query()->create(['name' => 'Open', 'status' => 'active']);
 
         $tournament = Tournament::query()->create([
@@ -38,6 +43,7 @@ class TournamentPlayerApiTest extends TestCase
         $player = TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $playerUser->id,
+            'player_profile_id' => $profile->id,
             'category_id' => $category->id,
             'status' => 'active',
         ]);
@@ -47,14 +53,14 @@ class TournamentPlayerApiTest extends TestCase
         $listResponse->assertOk()
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.id', $player->id)
-            ->assertJsonPath('data.0.user.id', $playerUser->id);
+            ->assertJsonPath('data.0.user.id', $profile->id);
 
         $showResponse = $this->getJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}");
 
         $showResponse->assertOk()
             ->assertJsonPath('data.id', $player->id)
             ->assertJsonPath('data.tournament_id', $tournament->id)
-            ->assertJsonPath('data.user_id', $playerUser->id);
+            ->assertJsonPath('data.user_id', $profile->id);
     }
 
     public function test_authenticated_user_can_join_tournament_as_active_player_when_check_in_not_required(): void
@@ -80,7 +86,7 @@ class TournamentPlayerApiTest extends TestCase
 
         $response->assertCreated()
             ->assertJsonPath('data.tournament_id', $tournament->id)
-            ->assertJsonPath('data.user_id', $joiner->id)
+            ->assertJsonPath('data.user.blader_name', $joiner->blader_name)
             ->assertJsonPath('data.status', 'active');
 
         $this->assertDatabaseHas('tournament_players', [
@@ -114,7 +120,7 @@ class TournamentPlayerApiTest extends TestCase
 
         $response->assertCreated()
             ->assertJsonPath('data.tournament_id', $tournament->id)
-            ->assertJsonPath('data.user_id', $joiner->id)
+            ->assertJsonPath('data.user.blader_name', $joiner->blader_name)
             ->assertJsonPath('data.status', 'pending');
 
         $this->assertDatabaseHas('tournament_players', [
@@ -148,7 +154,7 @@ class TournamentPlayerApiTest extends TestCase
 
         $response->assertCreated()
             ->assertJsonPath('data.tournament_id', $tournament->id)
-            ->assertJsonPath('data.user_id', $joiner->id)
+            ->assertJsonPath('data.user.blader_name', $joiner->blader_name)
             ->assertJsonPath('data.status', 'pending')
             ->assertJsonPath('data.checked_in_at', null);
 
@@ -164,6 +170,7 @@ class TournamentPlayerApiTest extends TestCase
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
+        $profile = $this->accountProfileFor($playerUser);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -183,6 +190,7 @@ class TournamentPlayerApiTest extends TestCase
         $player = TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $playerUser->id,
+            'player_profile_id' => $profile->id,
             'status' => 'pending',
         ]);
 
@@ -206,6 +214,7 @@ class TournamentPlayerApiTest extends TestCase
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
+        $profile = $this->accountProfileFor($playerUser);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -225,6 +234,7 @@ class TournamentPlayerApiTest extends TestCase
         $player = TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $playerUser->id,
+            'player_profile_id' => $profile->id,
             'status' => 'pending',
         ]);
 
@@ -240,6 +250,7 @@ class TournamentPlayerApiTest extends TestCase
     {
         $organizer = User::factory()->create();
         $joiner = User::factory()->create();
+        $profile = $this->accountProfileFor($joiner);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -250,6 +261,7 @@ class TournamentPlayerApiTest extends TestCase
         TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $joiner->id,
+            'player_profile_id' => $profile->id,
             'status' => 'pending',
         ]);
 
@@ -281,14 +293,18 @@ class TournamentPlayerApiTest extends TestCase
             ->assertJsonValidationErrors(['status']);
     }
 
-    public function test_user_cannot_join_tournament_when_it_has_started_even_if_status_is_registration_open(): void
+    public function test_registration_open_tournament_is_joinable_regardless_of_start_time(): void
     {
+        // Post-migration the registration gate is status-driven only: an organizer closes
+        // registration by moving the status (registration_closed / ongoing), not via
+        // starts_at. A registration_open tournament therefore remains joinable even if its
+        // scheduled start has passed (the closed/ongoing cases are covered by other tests).
         $organizer = User::factory()->create();
         $joiner = User::factory()->create();
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
-            'title' => 'Started Locked Cup',
+            'title' => 'Started Open Cup',
             'status' => 'registration_open',
             'starts_at' => now()->subMinute(),
         ]);
@@ -297,8 +313,8 @@ class TournamentPlayerApiTest extends TestCase
 
         $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
 
-        $response->assertUnprocessable()
-            ->assertJsonValidationErrors(['starts_at']);
+        $response->assertCreated()
+            ->assertJsonPath('data.user.blader_name', $joiner->blader_name);
     }
 
     public function test_user_cannot_join_tournament_when_it_is_completed(): void
@@ -325,6 +341,7 @@ class TournamentPlayerApiTest extends TestCase
         $organizer = User::factory()->create();
         $actor = User::factory()->create();
         $otherUser = User::factory()->create();
+        $otherProfile = $this->accountProfileFor($otherUser);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -334,8 +351,10 @@ class TournamentPlayerApiTest extends TestCase
 
         Sanctum::actingAs($actor);
 
+        // A non-organizer may only register their own active profile; targeting another
+        // blader's profile is forbidden.
         $response = $this->postJson("/api/v1/tournaments/{$tournament->id}/players", [
-            'user_id' => $otherUser->id,
+            'user_id' => $otherProfile->id,
         ]);
 
         $response->assertForbidden();
@@ -345,6 +364,7 @@ class TournamentPlayerApiTest extends TestCase
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
+        $profile = $this->accountProfileFor($playerUser);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -355,6 +375,7 @@ class TournamentPlayerApiTest extends TestCase
         $player = TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $playerUser->id,
+            'player_profile_id' => $profile->id,
             'status' => 'pending',
         ]);
 
@@ -390,6 +411,7 @@ class TournamentPlayerApiTest extends TestCase
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
+        $profile = $this->accountProfileFor($playerUser);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -400,6 +422,7 @@ class TournamentPlayerApiTest extends TestCase
         $player = TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $playerUser->id,
+            'player_profile_id' => $profile->id,
             'status' => 'pending',
         ]);
 
@@ -425,6 +448,7 @@ class TournamentPlayerApiTest extends TestCase
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
+        $profile = $this->accountProfileFor($playerUser);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -436,6 +460,7 @@ class TournamentPlayerApiTest extends TestCase
         $player = TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $playerUser->id,
+            'player_profile_id' => $profile->id,
             'status' => 'pending',
             'checked_in_at' => null,
         ]);
@@ -454,6 +479,7 @@ class TournamentPlayerApiTest extends TestCase
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
+        $profile = $this->accountProfileFor($playerUser);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -465,6 +491,7 @@ class TournamentPlayerApiTest extends TestCase
         $player = TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $playerUser->id,
+            'player_profile_id' => $profile->id,
             'status' => 'active',
             'checked_in_at' => now(),
             'checked_in_by' => $organizer->id,
@@ -481,6 +508,7 @@ class TournamentPlayerApiTest extends TestCase
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
+        $profile = $this->accountProfileFor($playerUser);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -492,6 +520,7 @@ class TournamentPlayerApiTest extends TestCase
         $player = TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $playerUser->id,
+            'player_profile_id' => $profile->id,
             'status' => 'active',
         ]);
 
@@ -506,6 +535,7 @@ class TournamentPlayerApiTest extends TestCase
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
+        $profile = $this->accountProfileFor($playerUser);
         $outsider = User::factory()->create();
 
         $tournament = Tournament::query()->create([
@@ -518,6 +548,7 @@ class TournamentPlayerApiTest extends TestCase
         $player = TournamentPlayer::query()->create([
             'tournament_id' => $tournament->id,
             'user_id' => $playerUser->id,
+            'player_profile_id' => $profile->id,
             'status' => 'pending',
         ]);
 

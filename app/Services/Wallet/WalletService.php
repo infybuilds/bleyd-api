@@ -2,17 +2,18 @@
 
 namespace App\Services\Wallet;
 
+use App\Models\TournamentPlayer;
 use App\Models\User;
 use App\Models\Wallet;
 use App\Models\WalletSetting;
 use App\Models\WalletTopUp;
 use App\Models\WalletTransaction;
 use App\Models\WalletWithdrawalRequest;
-use App\Services\PayMongo\PayMongoService;
 use App\Notifications\WalletWithdrawalProcessedNotification;
+use App\Services\PayMongo\PayMongoService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Http\Response;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -95,8 +96,7 @@ class WalletService
         ?string $sourceType = null,
         ?int $sourceId = null,
         ?string $notes = null
-    ): void
-    {
+    ): void {
         if ($amountMinor <= 0) {
             return;
         }
@@ -288,8 +288,27 @@ class WalletService
     {
         return WalletTransaction::query()
             ->where('user_id', $actor->id)
+            ->with($this->transactionContextEagerLoads())
             ->orderByDesc('id')
             ->paginate((int) ($filters['per_page'] ?? 20));
+    }
+
+    /**
+     * Eager-load the relations WalletTransactionResource resolves (PRD-16) so listings avoid
+     * N+1: the actor, the wallet owner, and the polymorphic source — resolving the tournament
+     * one hop through TournamentPlayer for registration rows.
+     *
+     * @return array<int|string, mixed>
+     */
+    public function transactionContextEagerLoads(): array
+    {
+        return [
+            'actorUser',
+            'user',
+            'source' => function ($morphTo): void {
+                $morphTo->morphWith([TournamentPlayer::class => ['tournament']]);
+            },
+        ];
     }
 
     /**
@@ -444,6 +463,7 @@ class WalletService
                     'checkout_id' => (string) data_get($checkoutResource, 'id', ''),
                     'reference_number' => (string) data_get($checkoutResource, 'attributes.reference_number', data_get($checkoutResource, 'metadata.reference', '')),
                 ]);
+
                 return;
             }
 
@@ -467,6 +487,7 @@ class WalletService
                 'checkout_id' => (string) data_get($checkoutResource, 'id', ''),
                 'reference_number' => (string) data_get($checkoutResource, 'attributes.reference_number', data_get($checkoutResource, 'metadata.reference', '')),
             ]);
+
             return;
         }
 
@@ -479,6 +500,7 @@ class WalletService
 
         if ($eventType === 'checkout_session.payment.paid') {
             $this->markTopUpPaid($checkoutTopUp, $payload);
+
             return;
         }
 

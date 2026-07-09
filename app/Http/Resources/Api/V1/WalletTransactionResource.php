@@ -2,6 +2,9 @@
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Models\Tournament;
+use App\Models\TournamentPlayer;
+use App\Models\WalletTransaction;
 use App\Services\Wallet\WalletMoney;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -13,6 +16,8 @@ class WalletTransactionResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        $tournament = $this->resolveTournament();
+
         return [
             'id' => $this->id,
             'wallet_id' => $this->wallet_id,
@@ -27,8 +32,69 @@ class WalletTransactionResource extends JsonResource
             'source_id' => $this->source_id,
             'reference' => $this->reference,
             'notes' => $this->notes,
+            // PRD-16: resolved, human-readable context.
+            'actor_name' => $this->relationLoaded('actorUser') ? $this->actorUser?->blader_name : null,
+            'counterparty_name' => $this->relationLoaded('user') ? $this->user?->blader_name : null,
+            'tournament' => $tournament,
+            'description' => $this->buildDescription($tournament),
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];
+    }
+
+    /**
+     * Resolve the linked tournament from the polymorphic source. Registration rows point at a
+     * TournamentPlayer (one hop from the tournament); creation rows point at the Tournament
+     * directly. Resolves only from loaded relations to avoid N+1 / lazy queries.
+     *
+     * @return array{id: int, title: string}|null
+     */
+    private function resolveTournament(): ?array
+    {
+        if (! $this->relationLoaded('source')) {
+            return null;
+        }
+
+        $source = $this->source;
+
+        $tournament = match (true) {
+            $source instanceof Tournament => $source,
+            $source instanceof TournamentPlayer => $source->relationLoaded('tournament')
+                ? $source->tournament
+                : null,
+            default => null,
+        };
+
+        if (! $tournament instanceof Tournament) {
+            return null;
+        }
+
+        return [
+            'id' => (int) $tournament->id,
+            'title' => (string) $tournament->title,
+        ];
+    }
+
+    /**
+     * @param  array{id: int, title: string}|null  $tournament
+     */
+    private function buildDescription(?array $tournament): string
+    {
+        $title = $tournament['title'] ?? null;
+
+        return match ($this->category) {
+            WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION => $title !== null
+                ? "Registration fee for {$title}"
+                : 'Tournament registration fee',
+            WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND => $title !== null
+                ? "Registration refund for {$title}"
+                : 'Tournament registration refund',
+            WalletTransaction::CATEGORY_TOURNAMENT_CREATION => $title !== null
+                ? "Tournament creation: {$title}"
+                : 'Tournament creation fee',
+            WalletTransaction::CATEGORY_TOP_UP => 'Wallet top-up',
+            WalletTransaction::CATEGORY_WITHDRAWAL => 'Wallet withdrawal',
+            default => $this->notes ?? (string) $this->category,
+        };
     }
 }

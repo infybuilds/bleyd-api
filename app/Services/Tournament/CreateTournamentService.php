@@ -274,9 +274,9 @@ class CreateTournamentService
             );
         }
 
-        $grant->status = 'active';
-        $grant->valid_until = now()->addDays(365)->toDateString();
-        $grant->last_renewed_at = now();
+        // Persist only the free-creation decrement. Grant validity is set at approval/
+        // renewal (TournamentRequestController::review), not silently extended on every
+        // creation — otherwise expiry (PRD-05) could never fire for an active creator.
         $grant->save();
     }
 

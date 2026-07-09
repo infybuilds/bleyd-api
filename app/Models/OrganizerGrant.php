@@ -10,6 +10,12 @@ class OrganizerGrant extends Model
 {
     use HasFactory;
 
+    public const STATUS_ACTIVE = 'active';
+
+    public const STATUS_INACTIVE = 'inactive';
+
+    public const STATUS_REVOKED = 'revoked';
+
     protected $fillable = [
         'user_id',
         'source_request_id',
@@ -29,6 +35,13 @@ class OrganizerGrant extends Model
             'last_renewed_at' => 'datetime',
             'free_tournament_creations_remaining' => 'integer',
         ];
+    }
+
+    public function isActiveNow(): bool
+    {
+        return $this->status === self::STATUS_ACTIVE
+            && $this->valid_until !== null
+            && $this->valid_until->gte(now()->startOfDay());
     }
 
     public function user(): BelongsTo

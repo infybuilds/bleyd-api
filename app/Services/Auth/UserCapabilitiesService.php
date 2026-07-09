@@ -2,10 +2,10 @@
 
 namespace App\Services\Auth;
 
-use App\Models\OrganizerGrant;
-use App\Models\PlayerProfile;
 use App\Models\ChildProfile;
+use App\Models\OrganizerGrant;
 use App\Models\ParentRequest;
+use App\Models\PlayerProfile;
 use App\Models\TournamentRequest;
 use App\Models\User;
 use Illuminate\Database\QueryException;
@@ -93,7 +93,14 @@ class UserCapabilitiesService
 
     public function isOrganizerRequestRoleEligible(User $user): bool
     {
-        return ! $user->hasAnyRole(['admin', 'moderator', 'organizer']);
+        if ($user->hasAnyRole(['admin', 'moderator'])) {
+            return false;
+        }
+
+        // A never-organizer or an expired/downgraded organizer (grant no longer active)
+        // may apply or renew. Only an organizer with a currently-active grant is blocked
+        // from re-applying (PRD-06).
+        return ! $this->hasActiveOrganizerGrant($user);
     }
 
     public function hasPendingOrganizerRequest(User $user): bool

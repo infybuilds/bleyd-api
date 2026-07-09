@@ -8,8 +8,8 @@ use App\Models\TournamentCategory;
 use App\Models\TournamentDoubleStageSetting;
 use App\Models\TournamentFormat;
 use App\Models\TournamentPlayer;
-use App\Models\TournamentRoundRobinSetting;
 use App\Models\TournamentRegistration;
+use App\Models\TournamentRoundRobinSetting;
 use App\Models\TournamentSwissSetting;
 use App\Models\TournamentType;
 use App\Models\User;
@@ -858,9 +858,12 @@ class TournamentApiTest extends TestCase
         ])->assertForbidden();
     }
 
-    public function test_tournament_creation_resets_organizer_lifecycle_to_365_days(): void
+    public function test_tournament_creation_does_not_extend_organizer_grant_validity(): void
     {
-        $user = $this->createActiveOrganizer(now()->addDays(30)->toDateString());
+        // PRD-05: creating a tournament must NOT silently renew the grant to +365 days,
+        // otherwise an active creator's grant could never lapse and downgrade.
+        $expiry = now()->addDays(30)->toDateString();
+        $user = $this->createActiveOrganizer($expiry);
         Sanctum::actingAs($user);
         $category = TournamentCategory::query()->create(['name' => 'Open', 'status' => 'active']);
         $type = TournamentType::query()->create(['name' => 'Official']);
@@ -878,8 +881,9 @@ class TournamentApiTest extends TestCase
             'status' => 'active',
         ]);
 
+        // Validity is preserved, not pushed out to +365 days.
         $grant = OrganizerGrant::query()->where('user_id', $user->id)->first();
-        $this->assertSame(now()->addDays(365)->toDateString(), $grant?->valid_until?->toDateString());
+        $this->assertSame($expiry, $grant?->valid_until?->toDateString());
     }
 
     public function test_can_show_tournament_by_custom_slug(): void

@@ -5,16 +5,16 @@ namespace Tests\Feature\Api\V1;
 use App\Models\User;
 use App\Models\Wallet;
 use App\Models\WalletSetting;
-use App\Models\WalletTransaction;
 use App\Models\WalletTopUp;
+use App\Models\WalletTransaction;
 use App\Models\WalletWithdrawalRequest;
 use App\Notifications\WalletWithdrawalProcessedNotification;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -38,12 +38,32 @@ class WalletApiTest extends TestCase
             ->assertJsonPath('data.balance_bz', '0.00')
             ->assertJsonPath('data.available_bz', '0.00')
             ->assertJsonPath('data.minimum_top_up_php', '50.00')
+            ->assertJsonPath('data.minimum_withdrawal_bz', '50.00')
             ->assertJsonPath('data.currency', 'BZ');
 
         $this->assertDatabaseHas('wallets', [
             'user_id' => $player->id,
             'balance_bz_minor' => 0,
         ]);
+    }
+
+    public function test_wallet_show_reflects_configured_minimum_withdrawal(): void
+    {
+        $this->seed(RbacSeeder::class);
+
+        WalletSetting::query()->create([
+            'key' => WalletSetting::MINIMUM_WITHDRAWAL_BZ,
+            'value' => '75.00',
+        ]);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+
+        Sanctum::actingAs($player);
+
+        $this->getJson('/api/v1/wallet')
+            ->assertSuccessful()
+            ->assertJsonPath('data.minimum_withdrawal_bz', '75.00');
     }
 
     public function test_wallet_minimum_top_up_falls_back_when_configured_value_is_zero(): void

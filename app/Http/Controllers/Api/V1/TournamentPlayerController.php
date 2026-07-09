@@ -8,13 +8,17 @@ use App\Http\Requests\Api\V1\UpdateTournamentPlayerRequest;
 use App\Http\Resources\Api\V1\TournamentPlayerResource;
 use App\Models\Tournament;
 use App\Models\TournamentPlayer;
+use App\Models\User;
+use App\Models\WalletTransaction;
 use App\Services\Auth\ActivePlayerProfileResolver;
 use App\Services\Tournament\RegisterTournamentPlayerService;
 use App\Services\Tournament\TournamentParticipationGateService;
+use App\Services\Wallet\WalletService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 
 class TournamentPlayerController extends Controller
 {
@@ -22,6 +26,7 @@ class TournamentPlayerController extends Controller
         private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
         private readonly RegisterTournamentPlayerService $registerTournamentPlayerService,
         private readonly TournamentParticipationGateService $tournamentParticipationGateService,
+        private readonly WalletService $walletService,
     ) {}
 
     public function index(Request $request, Tournament $tournament): AnonymousResourceCollection
@@ -133,9 +138,58 @@ class TournamentPlayerController extends Controller
             $this->tournamentParticipationGateService->ensureSelfWithdrawAllowed($tournament, $player);
         }
 
-        $player->delete();
+        DB::transaction(function () use ($tournament, $player): void {
+            $this->refundTournamentRegistrationFeeIfCharged($tournament, $player);
+            $player->delete();
+        });
 
         return response()->noContent();
+    }
+
+    /**
+     * Auto-refund a paid tournament registration when the player is removed or self-withdraws
+     * (PRD-13). Reverses the exact original debit if one exists; a free/legacy/uncharged join
+     * or an already-refunded entry is a no-op.
+     */
+    private function refundTournamentRegistrationFeeIfCharged(Tournament $tournament, TournamentPlayer $player): void
+    {
+        $originalDebit = WalletTransaction::query()
+            ->where('source_type', TournamentPlayer::class)
+            ->where('source_id', $player->id)
+            ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION)
+            ->where('type', WalletTransaction::TYPE_DEBIT)
+            ->orderByDesc('id')
+            ->first();
+
+        if (! $originalDebit instanceof WalletTransaction) {
+            return;
+        }
+
+        $alreadyRefunded = WalletTransaction::query()
+            ->where('source_type', TournamentPlayer::class)
+            ->where('source_id', $player->id)
+            ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND)
+            ->exists();
+
+        if ($alreadyRefunded) {
+            return;
+        }
+
+        $originalPayer = User::query()->find((int) $originalDebit->user_id);
+        $organizer = User::query()->find((int) $tournament->organizer_user_id);
+
+        if (! $originalPayer instanceof User || ! $organizer instanceof User) {
+            return;
+        }
+
+        $this->walletService->refundTournamentRegistrationFee(
+            originalPayer: $originalPayer,
+            originalRecipient: $organizer,
+            amountMinor: (int) $originalDebit->amount_bz_minor,
+            sourceType: TournamentPlayer::class,
+            sourceId: $player->id,
+            notes: 'Tournament registration refund on player removal.',
+        );
     }
 
     public function checkIn(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource

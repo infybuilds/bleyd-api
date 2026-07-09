@@ -117,4 +117,90 @@ class WalletRegistrationTransferTest extends TestCase
             $this->assertDatabaseCount('wallet_transactions', 0);
         }
     }
+
+    public function test_refund_restores_payer_and_claws_back_from_recipient(): void
+    {
+        // PRD-13: reversing a registration charge returns the fee to the player and
+        // removes it from the organizer.
+        $payer = User::factory()->create();
+        $recipient = User::factory()->create();
+        $this->walletFor($payer, 20000);
+        $this->walletFor($recipient, 30000);
+
+        $wallet = app(WalletService::class);
+        $wallet->transferTournamentRegistrationFee(payer: $payer, recipient: $recipient, amountMinor: 5000);
+        $wallet->refundTournamentRegistrationFee(originalPayer: $payer, originalRecipient: $recipient, amountMinor: 5000);
+
+        // Balances are back where they started.
+        $this->assertSame(20000, (int) $payer->wallet()->first()->balance_bz_minor);
+        $this->assertSame(30000, (int) $recipient->wallet()->first()->balance_bz_minor);
+
+        $this->assertDatabaseHas('wallet_transactions', [
+            'user_id' => $payer->id,
+            'type' => WalletTransaction::TYPE_CREDIT,
+            'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND,
+            'amount_bz_minor' => 5000,
+            'balance_before_bz_minor' => 15000,
+            'balance_after_bz_minor' => 20000,
+        ]);
+        $this->assertDatabaseHas('wallet_transactions', [
+            'user_id' => $recipient->id,
+            'type' => WalletTransaction::TYPE_DEBIT,
+            'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND,
+            'amount_bz_minor' => 5000,
+            'balance_before_bz_minor' => 35000,
+            'balance_after_bz_minor' => 30000,
+        ]);
+    }
+
+    public function test_self_join_refund_writes_paired_net_zero_rows(): void
+    {
+        $organizer = User::factory()->create();
+        $this->walletFor($organizer, 30000);
+
+        app(WalletService::class)->refundTournamentRegistrationFee(
+            originalPayer: $organizer,
+            originalRecipient: $organizer,
+            amountMinor: 5000,
+        );
+
+        $this->assertSame(30000, (int) $organizer->wallet()->first()->balance_bz_minor);
+
+        $rows = WalletTransaction::query()
+            ->where('user_id', $organizer->id)
+            ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND)
+            ->get();
+
+        $this->assertCount(2, $rows);
+        $this->assertEqualsCanonicalizing(
+            [WalletTransaction::TYPE_DEBIT, WalletTransaction::TYPE_CREDIT],
+            $rows->pluck('type')->all(),
+        );
+        foreach ($rows as $row) {
+            $this->assertSame((int) $row->balance_before_bz_minor, (int) $row->balance_after_bz_minor);
+            $this->assertSame(30000, (int) $row->balance_after_bz_minor);
+        }
+    }
+
+    public function test_refund_throws_when_recipient_cannot_cover_clawback(): void
+    {
+        $payer = User::factory()->create();
+        $recipient = User::factory()->create();
+        $this->walletFor($payer, 15000);
+        $this->walletFor($recipient, 1000);
+
+        $this->expectException(ValidationException::class);
+
+        try {
+            app(WalletService::class)->refundTournamentRegistrationFee(
+                originalPayer: $payer,
+                originalRecipient: $recipient,
+                amountMinor: 5000,
+            );
+        } finally {
+            $this->assertSame(15000, (int) $payer->wallet()->first()->balance_bz_minor);
+            $this->assertSame(1000, (int) $recipient->wallet()->first()->balance_bz_minor);
+            $this->assertDatabaseCount('wallet_transactions', 0);
+        }
+    }
 }

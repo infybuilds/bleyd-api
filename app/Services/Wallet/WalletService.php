@@ -75,6 +75,68 @@ class WalletService
         );
     }
 
+    /**
+     * Tournament creation fee (PRD-12) — admin-configurable, stored in BZ, single source of
+     * truth for both the charge and the organizer-facing fee display. Falls back to config.
+     */
+    public function tournamentCreationFeeMinor(): int
+    {
+        $stored = $this->walletSettingValue(WalletSetting::TOURNAMENT_CREATION_FEE_BZ);
+        if ($stored !== null) {
+            return max(0, WalletMoney::decimalToMinor($stored));
+        }
+
+        return max(0, WalletMoney::decimalToMinor((string) config('wallet.tournament_creation_fee_bz', '25.00')));
+    }
+
+    public function tournamentCreationFeeBz(): string
+    {
+        return WalletMoney::minorToDecimal($this->tournamentCreationFeeMinor());
+    }
+
+    public function updateTournamentCreationFeeBz(float $amountBz): WalletSetting
+    {
+        return $this->updateWalletSetting(
+            WalletSetting::TOURNAMENT_CREATION_FEE_BZ,
+            number_format(max(0.0, $amountBz), 2, '.', '')
+        );
+    }
+
+    /**
+     * Minimum withdrawal amount (PRD-21) — admin-configurable, stored in BZ. Falls back to config.
+     */
+    public function minimumWithdrawalBzMinor(): int
+    {
+        $stored = $this->walletSettingValue(WalletSetting::MINIMUM_WITHDRAWAL_BZ);
+        if ($stored !== null) {
+            $minor = WalletMoney::decimalToMinor($stored);
+
+            return $minor > 0 ? $minor : $this->configuredMinimumWithdrawalBzMinor();
+        }
+
+        return $this->configuredMinimumWithdrawalBzMinor();
+    }
+
+    public function minimumWithdrawalBz(): string
+    {
+        return WalletMoney::minorToDecimal($this->minimumWithdrawalBzMinor());
+    }
+
+    public function updateMinimumWithdrawalBz(float $amountBz): WalletSetting
+    {
+        return $this->updateWalletSetting(
+            WalletSetting::MINIMUM_WITHDRAWAL_BZ,
+            number_format(max(0.01, $amountBz), 2, '.', '')
+        );
+    }
+
+    private function configuredMinimumWithdrawalBzMinor(): int
+    {
+        $configured = WalletMoney::decimalToMinor((string) config('wallet.minimum_withdrawal_bz', '50.00'));
+
+        return $configured > 0 ? $configured : WalletMoney::decimalToMinor('50.00');
+    }
+
     public function reservedWithdrawalMinorFor(User $user): int
     {
         return (int) WalletWithdrawalRequest::query()
@@ -247,6 +309,14 @@ class WalletService
         if ($amountMinor <= 0) {
             throw ValidationException::withMessages([
                 'amount_bz' => ['Withdrawal amount must be greater than zero.'],
+            ]);
+        }
+
+        // PRD-21: enforce the admin-configurable minimum withdrawal (authoritative server-side).
+        $minimumWithdrawalMinor = $this->minimumWithdrawalBzMinor();
+        if ($amountMinor < $minimumWithdrawalMinor) {
+            throw ValidationException::withMessages([
+                'amount_bz' => ['Minimum withdrawal amount is '.WalletMoney::minorToDecimal($minimumWithdrawalMinor).' BZ.'],
             ]);
         }
 

@@ -19,8 +19,6 @@ use Illuminate\Validation\ValidationException;
 
 class CreateTournamentService
 {
-    private const TOURNAMENT_CREATION_FEE_MINOR = 2500;
-
     private const DEFAULT_SWISS_RANKING_MODE = 'standings_points';
 
     private const DEFAULT_SWISS_TIE_BREAKS = [
@@ -274,7 +272,7 @@ class CreateTournamentService
         } else {
             $this->walletService->chargeTournamentCreationFee(
                 $user,
-                self::TOURNAMENT_CREATION_FEE_MINOR,
+                $this->walletService->tournamentCreationFeeMinor(),
                 Tournament::class,
                 $tournamentId,
                 'Tournament creation fee.'

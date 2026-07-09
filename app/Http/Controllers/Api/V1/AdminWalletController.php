@@ -126,6 +126,8 @@ class AdminWalletController extends Controller
                     ''
                 ),
                 'minimum_top_up_php' => $this->walletService->minimumTopUpPhp(),
+                'tournament_creation_fee_bz' => $this->walletService->tournamentCreationFeeBz(),
+                'minimum_withdrawal_bz' => $this->walletService->minimumWithdrawalBz(),
             ],
         ]);
     }
@@ -157,10 +159,23 @@ class AdminWalletController extends Controller
             (float) $validated['minimum_top_up_php']
         );
 
+        if (array_key_exists('tournament_creation_fee_bz', $validated)) {
+            $this->walletService->updateTournamentCreationFeeBz(
+                (float) $validated['tournament_creation_fee_bz']
+            );
+        }
+        if (array_key_exists('minimum_withdrawal_bz', $validated)) {
+            $this->walletService->updateMinimumWithdrawalBz(
+                (float) $validated['minimum_withdrawal_bz']
+            );
+        }
+
         return response()->json([
             'data' => [
                 'withdrawal_fee_rate_percent' => $withdrawalFeeRatePercent,
                 'minimum_top_up_php' => $minimumTopUpPhp,
+                'tournament_creation_fee_bz' => $this->walletService->tournamentCreationFeeBz(),
+                'minimum_withdrawal_bz' => $this->walletService->minimumWithdrawalBz(),
             ],
         ]);
     }

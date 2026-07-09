@@ -8,12 +8,15 @@ use App\Models\ParentRequest;
 use App\Models\PlayerProfile;
 use App\Models\TournamentRequest;
 use App\Models\User;
+use App\Services\Wallet\WalletService;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Schema;
 
 class UserCapabilitiesService
 {
-    private const TOURNAMENT_CREATION_FEE_BZ = 25;
+    public function __construct(
+        private readonly WalletService $walletService,
+    ) {}
 
     public function isChildProfileFeatureAvailable(): bool
     {
@@ -231,7 +234,7 @@ class UserCapabilitiesService
                 'is_parent' => false,
                 'can_view_children' => false,
                 'free_tournament_creations_remaining' => 0,
-                'tournament_creation_fee_bz' => self::TOURNAMENT_CREATION_FEE_BZ,
+                'tournament_creation_fee_bz' => (float) $this->walletService->tournamentCreationFeeBz(),
             ];
         }
 
@@ -281,7 +284,7 @@ class UserCapabilitiesService
             'is_parent' => $isParent,
             'can_view_children' => $canUseChildProfileFeatures && $isParent,
             'free_tournament_creations_remaining' => $this->freeTournamentCreationsRemainingFor($user),
-            'tournament_creation_fee_bz' => self::TOURNAMENT_CREATION_FEE_BZ,
+            'tournament_creation_fee_bz' => (float) $this->walletService->tournamentCreationFeeBz(),
         ];
     }
 

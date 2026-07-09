@@ -13,12 +13,14 @@ use App\Models\WalletTransaction;
 use App\Services\Auth\ActivePlayerProfileResolver;
 use App\Services\Tournament\RegisterTournamentPlayerService;
 use App\Services\Tournament\TournamentParticipationGateService;
+use App\Services\Wallet\WalletMoney;
 use App\Services\Wallet\WalletService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class TournamentPlayerController extends Controller
 {
@@ -216,6 +218,99 @@ class TournamentPlayerController extends Controller
             $player->status = 'active';
         }
 
+        $player->save();
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+        return new TournamentPlayerResource($player);
+    }
+
+    /**
+     * Organizer approves a pending (requested) player (PRD-17). For a paid tournament the fee
+     * is charged on approval (fails loudly if the payer's wallet cannot cover it).
+     */
+    public function approve(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+        abort_if(
+            (int) $actor->id !== (int) $tournament->organizer_user_id,
+            Response::HTTP_FORBIDDEN,
+            'Only organizers can approve tournament players.'
+        );
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+
+        if ($player->status !== 'pending') {
+            throw ValidationException::withMessages([
+                'status' => ['Only pending players can be approved.'],
+            ]);
+        }
+
+        $registration = $tournament->registration()->first();
+
+        DB::transaction(function () use ($tournament, $player, $registration, $actor): void {
+            if (($registration?->require_payment ?? false) === true) {
+                $alreadyCharged = WalletTransaction::query()
+                    ->where('source_type', TournamentPlayer::class)
+                    ->where('source_id', $player->id)
+                    ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION)
+                    ->exists();
+
+                if (! $alreadyCharged) {
+                    $feeMinor = WalletMoney::decimalToMinor((string) ($registration->fee_amount ?? '0'));
+                    if ($feeMinor <= 0) {
+                        throw ValidationException::withMessages([
+                            'fee_amount' => ['Paid tournaments must define a registration fee greater than zero.'],
+                        ]);
+                    }
+
+                    $this->walletService->transferTournamentRegistrationFee(
+                        payer: User::query()->findOrFail((int) $player->user_id),
+                        recipient: User::query()->findOrFail((int) $tournament->organizer_user_id),
+                        amountMinor: $feeMinor,
+                        sourceType: TournamentPlayer::class,
+                        sourceId: $player->id,
+                        notes: 'Tournament registration fee (approved).',
+                    );
+                }
+            }
+
+            $player->status = 'active';
+            if ($player->checked_in_at === null && ! (bool) ($registration?->require_check_in ?? false)) {
+                $player->checked_in_at = now();
+                $player->checked_in_by = $actor->id;
+            }
+            $player->save();
+        });
+
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+        return new TournamentPlayerResource($player);
+    }
+
+    /**
+     * Organizer declines a pending (requested) player (PRD-17). No charge occurred, so nothing
+     * to refund; the entry is marked denied.
+     */
+    public function decline(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+        abort_if(
+            (int) $actor->id !== (int) $tournament->organizer_user_id,
+            Response::HTTP_FORBIDDEN,
+            'Only organizers can decline tournament players.'
+        );
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+
+        if ($player->status !== 'pending') {
+            throw ValidationException::withMessages([
+                'status' => ['Only pending players can be declined.'],
+            ]);
+        }
+
+        $player->status = 'denied';
         $player->save();
         $player->load(['playerProfile', 'category', 'checkedInByUser']);
 

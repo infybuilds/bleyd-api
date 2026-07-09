@@ -130,7 +130,12 @@ class RegisterTournamentPlayerService
                 )
                 : TournamentPlayer::query()->create($payload);
 
-            if ($actorOwnsTarget && ($registration?->require_payment ?? false) === true) {
+            // PRD-17: when approval is required the fee is charged on approval, not at join.
+            $chargeAtJoin = $actorOwnsTarget
+                && ($registration?->require_payment ?? false) === true
+                && ($registration?->require_approval ?? false) !== true;
+
+            if ($chargeAtJoin) {
                 $feeAmountMinor = WalletMoney::decimalToMinor((string) ($registration->fee_amount ?? '0'));
                 if ($feeAmountMinor <= 0) {
                     throw ValidationException::withMessages([
@@ -275,6 +280,11 @@ class RegisterTournamentPlayerService
 
     private function resolveSelfJoinStatus(?TournamentRegistration $registration): string
     {
-        return (bool) ($registration?->require_check_in ?? false) ? 'pending' : 'active';
+        // PRD-17: an approval-gated join starts as pending (requested) until the organizer
+        // approves; check-in-required joins are also pending.
+        $requiresApproval = (bool) ($registration?->require_approval ?? false);
+        $requiresCheckIn = (bool) ($registration?->require_check_in ?? false);
+
+        return $requiresApproval || $requiresCheckIn ? 'pending' : 'active';
     }
 }

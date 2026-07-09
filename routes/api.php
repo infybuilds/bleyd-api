@@ -129,6 +129,7 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/rankings/boards/{board}/scores', [AdminRankingScoreController::class, 'index']);
             Route::patch('/admin/rankings/scores/{score}', [AdminRankingScoreController::class, 'update']);
             Route::delete('/admin/rankings/scores/{score}', [AdminRankingScoreController::class, 'destroy']);
+            Route::get('/admin/users', [AdminUserController::class, 'index']);
             Route::post('/admin/users/{user}/suspend', [AdminUserController::class, 'suspend']);
             Route::post('/admin/users/{user}/unsuspend', [AdminUserController::class, 'unsuspend']);
             Route::get('/admin/wallet/overview', [AdminWalletController::class, 'overview']);

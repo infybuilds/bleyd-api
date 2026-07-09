@@ -4,8 +4,8 @@ namespace Database\Seeders;
 
 use App\Models\User;
 use Illuminate\Database\Console\Seeds\WithoutModelEvents;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\Hash;
 
 class DatabaseSeeder extends Seeder
 {
@@ -19,6 +19,7 @@ class DatabaseSeeder extends Seeder
         $this->call(LegacyPhLocationsSeeder::class);
         $this->call(RbacSeeder::class);
         $this->call(TestUsersSeeder::class);
+        $this->call(RankingSeeder::class);
 
         $user = User::query()->updateOrCreate(
             ['email' => 'test@example.com'],

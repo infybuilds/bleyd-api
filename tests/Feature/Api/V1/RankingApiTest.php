@@ -448,6 +448,38 @@ class RankingApiTest extends TestCase
         $this->assertNull($nextUrl);
     }
 
+    public function test_scores_response_includes_total_players_excluding_staff(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        Role::findOrCreate('admin', 'sanctum');
+
+        $playerOne = User::factory()->create();
+        $playerTwo = User::factory()->create();
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+
+        $this->ensureAccountProfileId($playerOne);
+        $this->ensureAccountProfileId($playerTwo);
+        $this->ensureAccountProfileId($admin);
+
+        // Two non-staff players present, no scores yet: board renders empty but total is exposed.
+        $this->getJson("/api/v1/rankings/boards/{$board->id}/scores?sort_by=points&sort_dir=desc&per_page=100")
+            ->assertOk()
+            ->assertJsonPath('meta.total_players', 2);
+    }
+
     private function ensureAccountProfileId(User $user): int
     {
         return (int) app(PlayerProfileSyncService::class)

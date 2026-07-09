@@ -26,6 +26,7 @@ class PlaywrightE2eSeeder extends Seeder
         $this->call([
             RbacSeeder::class,
             TestUsersSeeder::class,
+            RankingSeeder::class,
         ]);
 
         $admin = User::query()->updateOrCreate(

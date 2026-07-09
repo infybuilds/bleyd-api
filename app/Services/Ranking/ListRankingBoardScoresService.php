@@ -68,6 +68,20 @@ class ListRankingBoardScoresService
             ->cursorPaginate($perPage);
     }
 
+    /**
+     * Total players eligible to appear on any leaderboard: distinct non-staff
+     * player profiles. Matches the staff-owner exclusion applied to the board
+     * itself so the count and the list agree.
+     */
+    public function countRankablePlayers(): int
+    {
+        return PlayerProfile::query()
+            ->whereDoesntHave('owner.roles', function ($query): void {
+                $query->whereIn('name', ['admin', 'moderator']);
+            })
+            ->count();
+    }
+
     private function ensureUnrankedScoresExist(RankingBoard $board): void
     {
         $now = now();

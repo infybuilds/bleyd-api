@@ -85,7 +85,8 @@ class AdminUserActivityTest extends TestCase
         $this->getJson("/api/v1/admin/users/{$player->id}/tournaments")
             ->assertOk()
             ->assertJsonCount(1, 'data')
-            ->assertJsonPath('data.0.tournament_id', $tournament->id);
+            ->assertJsonPath('data.0.tournament_id', $tournament->id)
+            ->assertJsonPath('data.0.tournament.title', 'Audit Cup');
 
         // No battles seeded -> empty paginated payload, not an error.
         $this->getJson("/api/v1/admin/users/{$player->id}/battles")

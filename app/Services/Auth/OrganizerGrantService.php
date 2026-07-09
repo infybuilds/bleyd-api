@@ -21,7 +21,7 @@ class OrganizerGrantService
 
             $this->syncOrganizerRole($grant, attach: false);
 
-            return $grant->fresh(['user']);
+            return $grant->fresh(['user', 'sourceRequest']);
         });
     }
 
@@ -39,7 +39,7 @@ class OrganizerGrantService
 
             $this->syncOrganizerRole($grant, attach: true);
 
-            return $grant->fresh(['user']);
+            return $grant->fresh(['user', 'sourceRequest']);
         });
     }
 
@@ -62,7 +62,7 @@ class OrganizerGrantService
 
         $grant->save();
 
-        return $grant->fresh(['user']);
+        return $grant->fresh(['user', 'sourceRequest']);
     }
 
     private function syncOrganizerRole(OrganizerGrant $grant, bool $attach): void

@@ -27,6 +27,16 @@ class WalletService
         private readonly PayMongoService $payMongoService
     ) {}
 
+    /**
+     * Wallets are strictly User-scoped (PRD-10 invariants):
+     *  I1 — a child profile has no Wallet of its own; child-attributable spend resolves to
+     *       the parent User's wallet (never a wallet keyed on child_profile_id).
+     *  I2 — a graduated child becomes a new User with a fresh, zero-balance wallet; no
+     *       balance transfers in either direction.
+     *  I3 — no wallet operation keys on child_profile_id; this method only ever keys on User.
+     * These are guarded by tests/Feature/Wallet/ChildWalletInvariantTest.php — do not add a
+     * child_profile_id column or a per-child balance.
+     */
     public function walletFor(User $user): Wallet
     {
         return Wallet::query()->firstOrCreate(

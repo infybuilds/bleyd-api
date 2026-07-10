@@ -17,6 +17,7 @@ class AdminParentResource extends JsonResource
             'id' => $this->id,
             'blader_name' => $this->blader_name,
             'email' => $this->email,
+            'roles' => $this->relationLoaded('roles') ? $this->roles->pluck('name')->all() : null,
             'children_count' => $this->relationLoaded('childProfiles')
                 ? $this->childProfiles->count()
                 : ($this->child_profiles_count ?? 0),

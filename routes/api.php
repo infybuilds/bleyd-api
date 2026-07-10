@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\V1\AdminAnnouncementController;
+use App\Http\Controllers\Api\V1\AdminChildController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AdminNewsController;
 use App\Http\Controllers\Api\V1\AdminOrganizerGrantController;
@@ -130,6 +131,9 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/overview', [AdminDashboardController::class, 'overview']);
             Route::get('/admin/parents', [AdminParentController::class, 'index']);
             Route::get('/admin/parents/{parent}', [AdminParentController::class, 'show']);
+            Route::delete('/admin/parents/{parent}', [AdminParentController::class, 'destroy']);
+            Route::delete('/admin/children/{childProfile}', [AdminChildController::class, 'destroy']);
+            Route::post('/admin/children/{childProfile}/migrate', [AdminChildController::class, 'migrate']);
             Route::get('/admin/organizer-grants', [AdminDashboardController::class, 'organizerGrants']);
             Route::post('/admin/organizer-grants/{organizerGrant}/revoke', [AdminOrganizerGrantController::class, 'revoke']);
             Route::post('/admin/organizer-grants/{organizerGrant}/reactivate', [AdminOrganizerGrantController::class, 'reactivate']);

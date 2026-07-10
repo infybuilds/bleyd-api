@@ -2,17 +2,18 @@
 
 namespace App\Services\Wallet;
 
+use App\Models\TournamentPlayer;
 use App\Models\User;
 use App\Models\Wallet;
 use App\Models\WalletSetting;
 use App\Models\WalletTopUp;
 use App\Models\WalletTransaction;
 use App\Models\WalletWithdrawalRequest;
-use App\Services\PayMongo\PayMongoService;
 use App\Notifications\WalletWithdrawalProcessedNotification;
+use App\Services\PayMongo\PayMongoService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Http\Response;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -26,6 +27,16 @@ class WalletService
         private readonly PayMongoService $payMongoService
     ) {}
 
+    /**
+     * Wallets are strictly User-scoped (PRD-10 invariants):
+     *  I1 — a child profile has no Wallet of its own; child-attributable spend resolves to
+     *       the parent User's wallet (never a wallet keyed on child_profile_id).
+     *  I2 — a graduated child becomes a new User with a fresh, zero-balance wallet; no
+     *       balance transfers in either direction.
+     *  I3 — no wallet operation keys on child_profile_id; this method only ever keys on User.
+     * These are guarded by tests/Feature/Wallet/ChildWalletInvariantTest.php — do not add a
+     * child_profile_id column or a per-child balance.
+     */
     public function walletFor(User $user): Wallet
     {
         return Wallet::query()->firstOrCreate(
@@ -74,6 +85,68 @@ class WalletService
         );
     }
 
+    /**
+     * Tournament creation fee (PRD-12) — admin-configurable, stored in BZ, single source of
+     * truth for both the charge and the organizer-facing fee display. Falls back to config.
+     */
+    public function tournamentCreationFeeMinor(): int
+    {
+        $stored = $this->walletSettingValue(WalletSetting::TOURNAMENT_CREATION_FEE_BZ);
+        if ($stored !== null) {
+            return max(0, WalletMoney::decimalToMinor($stored));
+        }
+
+        return max(0, WalletMoney::decimalToMinor((string) config('wallet.tournament_creation_fee_bz', '25.00')));
+    }
+
+    public function tournamentCreationFeeBz(): string
+    {
+        return WalletMoney::minorToDecimal($this->tournamentCreationFeeMinor());
+    }
+
+    public function updateTournamentCreationFeeBz(float $amountBz): WalletSetting
+    {
+        return $this->updateWalletSetting(
+            WalletSetting::TOURNAMENT_CREATION_FEE_BZ,
+            number_format(max(0.0, $amountBz), 2, '.', '')
+        );
+    }
+
+    /**
+     * Minimum withdrawal amount (PRD-21) — admin-configurable, stored in BZ. Falls back to config.
+     */
+    public function minimumWithdrawalBzMinor(): int
+    {
+        $stored = $this->walletSettingValue(WalletSetting::MINIMUM_WITHDRAWAL_BZ);
+        if ($stored !== null) {
+            $minor = WalletMoney::decimalToMinor($stored);
+
+            return $minor > 0 ? $minor : $this->configuredMinimumWithdrawalBzMinor();
+        }
+
+        return $this->configuredMinimumWithdrawalBzMinor();
+    }
+
+    public function minimumWithdrawalBz(): string
+    {
+        return WalletMoney::minorToDecimal($this->minimumWithdrawalBzMinor());
+    }
+
+    public function updateMinimumWithdrawalBz(float $amountBz): WalletSetting
+    {
+        return $this->updateWalletSetting(
+            WalletSetting::MINIMUM_WITHDRAWAL_BZ,
+            number_format(max(0.01, $amountBz), 2, '.', '')
+        );
+    }
+
+    private function configuredMinimumWithdrawalBzMinor(): int
+    {
+        $configured = WalletMoney::decimalToMinor((string) config('wallet.minimum_withdrawal_bz', '50.00'));
+
+        return $configured > 0 ? $configured : WalletMoney::decimalToMinor('50.00');
+    }
+
     public function reservedWithdrawalMinorFor(User $user): int
     {
         return (int) WalletWithdrawalRequest::query()
@@ -95,8 +168,7 @@ class WalletService
         ?string $sourceType = null,
         ?int $sourceId = null,
         ?string $notes = null
-    ): void
-    {
+    ): void {
         if ($amountMinor <= 0) {
             return;
         }
@@ -129,6 +201,35 @@ class WalletService
             'source_id' => $sourceId,
             'reference' => $this->reference('BLEYDPH'),
             'notes' => $notes ?? 'Tournament creation fee.',
+        ]);
+    }
+
+    /**
+     * Log a free-credit tournament creation (PRD-02) as a zero-amount, balance-neutral row so
+     * every creation — including those covered by a free grant — appears in the admin ledger.
+     */
+    public function recordFreeTournamentCreation(
+        User $actor,
+        ?string $sourceType = null,
+        ?int $sourceId = null,
+        ?string $notes = null
+    ): void {
+        $wallet = $this->walletFor($actor);
+        $balance = $wallet->balance_bz_minor;
+
+        WalletTransaction::query()->create([
+            'wallet_id' => $wallet->id,
+            'user_id' => $actor->id,
+            'actor_user_id' => $actor->id,
+            'type' => WalletTransaction::TYPE_DEBIT,
+            'category' => WalletTransaction::CATEGORY_TOURNAMENT_CREATION,
+            'amount_bz_minor' => 0,
+            'balance_before_bz_minor' => $balance,
+            'balance_after_bz_minor' => $balance,
+            'source_type' => $sourceType,
+            'source_id' => $sourceId,
+            'reference' => $this->reference('BLEYDPH'),
+            'notes' => $notes ?? 'Free creation credit used.',
         ]);
     }
 
@@ -221,6 +322,14 @@ class WalletService
             ]);
         }
 
+        // PRD-21: enforce the admin-configurable minimum withdrawal (authoritative server-side).
+        $minimumWithdrawalMinor = $this->minimumWithdrawalBzMinor();
+        if ($amountMinor < $minimumWithdrawalMinor) {
+            throw ValidationException::withMessages([
+                'amount_bz' => ['Minimum withdrawal amount is '.WalletMoney::minorToDecimal($minimumWithdrawalMinor).' BZ.'],
+            ]);
+        }
+
         return DB::transaction(function () use ($actor, $payload, $amountMinor): WalletWithdrawalRequest {
             $wallet = $this->walletFor($actor);
             $lockedWallet = Wallet::query()->whereKey($wallet->id)->lockForUpdate()->firstOrFail();
@@ -288,8 +397,64 @@ class WalletService
     {
         return WalletTransaction::query()
             ->where('user_id', $actor->id)
+            ->with($this->transactionContextEagerLoads())
             ->orderByDesc('id')
             ->paginate((int) ($filters['per_page'] ?? 20));
+    }
+
+    /**
+     * Eager-load the relations WalletTransactionResource resolves (PRD-16) so listings avoid
+     * N+1: the actor, the wallet owner, and the polymorphic source — resolving the tournament
+     * one hop through TournamentPlayer for registration rows.
+     *
+     * @return array<int|string, mixed>
+     */
+    public function transactionContextEagerLoads(): array
+    {
+        return [
+            'actorUser',
+            'user',
+            'source' => function ($morphTo): void {
+                $morphTo->morphWith([TournamentPlayer::class => ['tournament']]);
+            },
+        ];
+    }
+
+    /**
+     * Admin-wide transactions ledger (PRD-02): all users' wallet transactions, filterable by
+     * category / type / user / reference / date range. Enriched + eager-loaded for traceability.
+     *
+     * @param  array<string, mixed>  $filters
+     */
+    public function paginateTransactionsForAdmin(User $actor, array $filters): LengthAwarePaginator
+    {
+        $this->ensureAdmin($actor);
+
+        $query = WalletTransaction::query()
+            ->with($this->transactionContextEagerLoads());
+
+        if (isset($filters['category'])) {
+            $query->where('category', (string) $filters['category']);
+        }
+        if (isset($filters['type'])) {
+            $query->where('type', (string) $filters['type']);
+        }
+        if (isset($filters['user_id'])) {
+            $query->where('user_id', (int) $filters['user_id']);
+        }
+        if (isset($filters['reference'])) {
+            $query->where('reference', (string) $filters['reference']);
+        }
+        if (isset($filters['from'])) {
+            $query->whereDate('created_at', '>=', $filters['from']);
+        }
+        if (isset($filters['to'])) {
+            $query->whereDate('created_at', '<=', $filters['to']);
+        }
+
+        return $query
+            ->orderByDesc('id')
+            ->paginate(max(1, min((int) ($filters['per_page'] ?? 25), 100)));
     }
 
     /**
@@ -444,6 +609,7 @@ class WalletService
                     'checkout_id' => (string) data_get($checkoutResource, 'id', ''),
                     'reference_number' => (string) data_get($checkoutResource, 'attributes.reference_number', data_get($checkoutResource, 'metadata.reference', '')),
                 ]);
+
                 return;
             }
 
@@ -467,6 +633,7 @@ class WalletService
                 'checkout_id' => (string) data_get($checkoutResource, 'id', ''),
                 'reference_number' => (string) data_get($checkoutResource, 'attributes.reference_number', data_get($checkoutResource, 'metadata.reference', '')),
             ]);
+
             return;
         }
 
@@ -479,6 +646,7 @@ class WalletService
 
         if ($eventType === 'checkout_session.payment.paid') {
             $this->markTopUpPaid($checkoutTopUp, $payload);
+
             return;
         }
 
@@ -724,6 +892,16 @@ class WalletService
         $paidTopUpBzMinor = (int) WalletTopUp::query()
             ->where('status', WalletTopUp::STATUS_PAID)
             ->sum('amount_bz_minor');
+        // PRD-02: incoming BZ collected for tournament creation (organizer debits) and
+        // registration (amounts credited to organizers).
+        $creationCollectedMinor = (int) WalletTransaction::query()
+            ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_CREATION)
+            ->where('type', WalletTransaction::TYPE_DEBIT)
+            ->sum('amount_bz_minor');
+        $registrationCollectedMinor = (int) WalletTransaction::query()
+            ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION)
+            ->where('type', WalletTransaction::TYPE_CREDIT)
+            ->sum('amount_bz_minor');
 
         return [
             'wallets_total' => Wallet::query()->count(),
@@ -736,6 +914,8 @@ class WalletService
             'withdrawal_fees_earned_bz' => WalletMoney::minorToDecimal($feesEarnedMinor),
             'paid_topups_php' => WalletMoney::minorToDecimal($paidTopUpPhpMinor),
             'paid_topups_bz' => WalletMoney::minorToDecimal($paidTopUpBzMinor),
+            'tournament_creation_collected_bz' => WalletMoney::minorToDecimal($creationCollectedMinor),
+            'tournament_registration_collected_bz' => WalletMoney::minorToDecimal($registrationCollectedMinor),
             'treasury_cash_in_php' => WalletMoney::minorToDecimal($paidTopUpPhpMinor),
             'treasury_cash_out_php' => WalletMoney::minorToDecimal($approvedWithdrawalNetMinor),
             'treasury_balance_php' => WalletMoney::minorToDecimal($paidTopUpPhpMinor - $approvedWithdrawalNetMinor),

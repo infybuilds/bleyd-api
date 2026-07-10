@@ -16,8 +16,8 @@ use App\Models\WalletTopUp;
 use App\Models\WalletWithdrawalRequest;
 use App\Services\Wallet\WalletService;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 
 class WalletController extends Controller
@@ -35,6 +35,7 @@ class WalletController extends Controller
         $wallet->available_bz_minor = $this->walletService->availableBalanceMinorFor($actor);
         $wallet->reserved_bz_minor = $this->walletService->reservedWithdrawalMinorFor($actor);
         $wallet->minimum_top_up_php_minor = $this->walletService->minimumTopUpPhpMinor();
+        $wallet->minimum_withdrawal_bz_minor = $this->walletService->minimumWithdrawalBzMinor();
 
         return new WalletResource($wallet);
     }

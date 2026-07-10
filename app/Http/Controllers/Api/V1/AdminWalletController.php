@@ -4,18 +4,20 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\ApproveWalletWithdrawalRequest;
+use App\Http\Requests\Api\V1\IndexAdminWalletTransactionsRequest;
 use App\Http\Requests\Api\V1\IndexWalletTopUpsRequest;
 use App\Http\Requests\Api\V1\IndexWalletWithdrawalsRequest;
 use App\Http\Requests\Api\V1\RejectWalletWithdrawalRequest;
 use App\Http\Requests\Api\V1\UpdateWalletSettingsRequest;
 use App\Http\Resources\Api\V1\WalletTopUpResource;
+use App\Http\Resources\Api\V1\WalletTransactionResource;
 use App\Http\Resources\Api\V1\WalletWithdrawalRequestResource;
 use App\Models\WalletTopUp;
 use App\Models\WalletWithdrawalRequest;
 use App\Services\Wallet\WalletService;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 
 class AdminWalletController extends Controller
@@ -32,6 +34,18 @@ class AdminWalletController extends Controller
         return response()->json([
             'data' => $this->walletService->overviewForAdmin($actor),
         ]);
+    }
+
+    public function transactions(IndexAdminWalletTransactionsRequest $request): AnonymousResourceCollection
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+
+        $transactions = $this->walletService
+            ->paginateTransactionsForAdmin($actor, $request->validated())
+            ->appends($request->query());
+
+        return WalletTransactionResource::collection($transactions);
     }
 
     public function topUps(IndexWalletTopUpsRequest $request): AnonymousResourceCollection
@@ -112,6 +126,8 @@ class AdminWalletController extends Controller
                     ''
                 ),
                 'minimum_top_up_php' => $this->walletService->minimumTopUpPhp(),
+                'tournament_creation_fee_bz' => $this->walletService->tournamentCreationFeeBz(),
+                'minimum_withdrawal_bz' => $this->walletService->minimumWithdrawalBz(),
             ],
         ]);
     }
@@ -143,10 +159,23 @@ class AdminWalletController extends Controller
             (float) $validated['minimum_top_up_php']
         );
 
+        if (array_key_exists('tournament_creation_fee_bz', $validated)) {
+            $this->walletService->updateTournamentCreationFeeBz(
+                (float) $validated['tournament_creation_fee_bz']
+            );
+        }
+        if (array_key_exists('minimum_withdrawal_bz', $validated)) {
+            $this->walletService->updateMinimumWithdrawalBz(
+                (float) $validated['minimum_withdrawal_bz']
+            );
+        }
+
         return response()->json([
             'data' => [
                 'withdrawal_fee_rate_percent' => $withdrawalFeeRatePercent,
                 'minimum_top_up_php' => $minimumTopUpPhp,
+                'tournament_creation_fee_bz' => $this->walletService->tournamentCreationFeeBz(),
+                'minimum_withdrawal_bz' => $this->walletService->minimumWithdrawalBz(),
             ],
         ]);
     }

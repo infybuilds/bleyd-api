@@ -38,7 +38,7 @@ class AdminDashboardController extends Controller
         $perPage = max(1, min((int) ($filters['per_page'] ?? 25), 100));
 
         $query = OrganizerGrant::query()
-            ->with('user')
+            ->with(['user', 'sourceRequest'])
             ->orderByDesc('last_renewed_at')
             ->orderByDesc('id');
 

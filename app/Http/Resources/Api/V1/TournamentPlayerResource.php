@@ -76,6 +76,19 @@ class TournamentPlayerResource extends JsonResource
                     'email' => $this->checkedInByUser->email,
                 ];
             }),
+            // PRD-18: expose the parent tournament when eager-loaded (admin per-player log).
+            'tournament' => $this->whenLoaded('tournament', function (): ?array {
+                if (! $this->tournament) {
+                    return null;
+                }
+
+                return [
+                    'id' => $this->tournament->id,
+                    'title' => $this->tournament->title,
+                    'slug' => $this->tournament->slug,
+                    'status' => $this->tournament->status,
+                ];
+            }),
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];

@@ -19,8 +19,6 @@ use Illuminate\Validation\ValidationException;
 
 class CreateTournamentService
 {
-    private const TOURNAMENT_CREATION_FEE_MINOR = 2500;
-
     private const DEFAULT_SWISS_RANKING_MODE = 'standings_points';
 
     private const DEFAULT_SWISS_TIE_BREAKS = [
@@ -264,19 +262,26 @@ class CreateTournamentService
                 0,
                 (int) $grant->free_tournament_creations_remaining - 1
             );
+
+            // PRD-02: log the free-credit creation so it is auditable in the admin ledger.
+            $this->walletService->recordFreeTournamentCreation(
+                $user,
+                Tournament::class,
+                $tournamentId,
+            );
         } else {
             $this->walletService->chargeTournamentCreationFee(
                 $user,
-                self::TOURNAMENT_CREATION_FEE_MINOR,
+                $this->walletService->tournamentCreationFeeMinor(),
                 Tournament::class,
                 $tournamentId,
                 'Tournament creation fee.'
             );
         }
 
-        $grant->status = 'active';
-        $grant->valid_until = now()->addDays(365)->toDateString();
-        $grant->last_renewed_at = now();
+        // Persist only the free-creation decrement. Grant validity is set at approval/
+        // renewal (TournamentRequestController::review), not silently extended on every
+        // creation — otherwise expiry (PRD-05) could never fire for an active creator.
         $grant->save();
     }
 

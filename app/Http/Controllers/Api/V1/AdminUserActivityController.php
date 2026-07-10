@@ -1,0 +1,72 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1;
+
+use App\Http\Controllers\Controller;
+use App\Http\Resources\Api\V1\BattleResource;
+use App\Http\Resources\Api\V1\TournamentPlayerResource;
+use App\Http\Resources\Api\V1\WalletTransactionResource;
+use App\Models\Battle;
+use App\Models\TournamentPlayer;
+use App\Models\User;
+use App\Models\WalletTransaction;
+use App\Services\Wallet\WalletService;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+
+/**
+ * Per-player audit logs for admins (PRD-18): payments, battles, and joined tournaments for
+ * any user. Read-only; gated to admins by the route group.
+ */
+class AdminUserActivityController extends Controller
+{
+    public function __construct(
+        private readonly WalletService $walletService,
+    ) {}
+
+    public function payments(Request $request, User $user): AnonymousResourceCollection
+    {
+        $transactions = WalletTransaction::query()
+            ->where('user_id', $user->id)
+            ->with($this->walletService->transactionContextEagerLoads())
+            ->orderByDesc('id')
+            ->paginate($this->perPage($request))
+            ->appends($request->query());
+
+        return WalletTransactionResource::collection($transactions);
+    }
+
+    public function battles(Request $request, User $user): AnonymousResourceCollection
+    {
+        $battles = Battle::query()
+            ->with(['playerProfile', 'challengerProfile', 'winnerProfile', 'loserProfile'])
+            ->where(function ($builder) use ($user): void {
+                $builder
+                    ->where('user_id', $user->id)
+                    ->orWhere('challenger_id', $user->id);
+            })
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->paginate($this->perPage($request))
+            ->appends($request->query());
+
+        return BattleResource::collection($battles);
+    }
+
+    public function tournaments(Request $request, User $user): AnonymousResourceCollection
+    {
+        $players = TournamentPlayer::query()
+            ->where('user_id', $user->id)
+            ->with(['playerProfile', 'category', 'checkedInByUser', 'tournament'])
+            ->orderByDesc('id')
+            ->paginate($this->perPage($request))
+            ->appends($request->query());
+
+        return TournamentPlayerResource::collection($players);
+    }
+
+    private function perPage(Request $request): int
+    {
+        return max(1, min((int) $request->integer('per_page', 20), 100));
+    }
+}

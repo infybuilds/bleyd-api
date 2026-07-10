@@ -2,18 +2,21 @@
 
 namespace App\Services\Auth;
 
-use App\Models\OrganizerGrant;
-use App\Models\PlayerProfile;
 use App\Models\ChildProfile;
+use App\Models\OrganizerGrant;
 use App\Models\ParentRequest;
+use App\Models\PlayerProfile;
 use App\Models\TournamentRequest;
 use App\Models\User;
+use App\Services\Wallet\WalletService;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Schema;
 
 class UserCapabilitiesService
 {
-    private const TOURNAMENT_CREATION_FEE_BZ = 25;
+    public function __construct(
+        private readonly WalletService $walletService,
+    ) {}
 
     public function isChildProfileFeatureAvailable(): bool
     {
@@ -93,7 +96,21 @@ class UserCapabilitiesService
 
     public function isOrganizerRequestRoleEligible(User $user): bool
     {
-        return ! $user->hasAnyRole(['admin', 'moderator', 'organizer']);
+        if ($user->hasAnyRole(['admin', 'moderator'])) {
+            return false;
+        }
+
+        // A revoked organizer must be reinstated by an admin (PRD-06 §6) — they cannot
+        // self-reapply.
+        $grant = $user->organizerGrant()->first();
+        if ($grant !== null && $grant->status === OrganizerGrant::STATUS_REVOKED) {
+            return false;
+        }
+
+        // A never-organizer or an expired/downgraded organizer (grant no longer active)
+        // may apply or renew. Only an organizer with a currently-active grant is blocked
+        // from re-applying (PRD-06).
+        return ! $this->hasActiveOrganizerGrant($user);
     }
 
     public function hasPendingOrganizerRequest(User $user): bool
@@ -217,7 +234,7 @@ class UserCapabilitiesService
                 'is_parent' => false,
                 'can_view_children' => false,
                 'free_tournament_creations_remaining' => 0,
-                'tournament_creation_fee_bz' => self::TOURNAMENT_CREATION_FEE_BZ,
+                'tournament_creation_fee_bz' => (float) $this->walletService->tournamentCreationFeeBz(),
             ];
         }
 
@@ -267,7 +284,7 @@ class UserCapabilitiesService
             'is_parent' => $isParent,
             'can_view_children' => $canUseChildProfileFeatures && $isParent,
             'free_tournament_creations_remaining' => $this->freeTournamentCreationsRemainingFor($user),
-            'tournament_creation_fee_bz' => self::TOURNAMENT_CREATION_FEE_BZ,
+            'tournament_creation_fee_bz' => (float) $this->walletService->tournamentCreationFeeBz(),
         ];
     }
 

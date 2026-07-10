@@ -19,6 +19,8 @@ class UpdateWalletSettingsRequest extends FormRequest
         return [
             'withdrawal_fee_rate_percent' => ['required', 'numeric', 'min:0', 'max:100'],
             'minimum_top_up_php' => ['required', 'numeric', 'min:0.01', 'max:99999999.99'],
+            'tournament_creation_fee_bz' => ['sometimes', 'numeric', 'min:0', 'max:99999999.99'],
+            'minimum_withdrawal_bz' => ['sometimes', 'numeric', 'min:0.01', 'max:99999999.99'],
         ];
     }
 }

@@ -9,12 +9,18 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
 class WalletTransaction extends Model
 {
     public const TYPE_CREDIT = 'credit';
+
     public const TYPE_DEBIT = 'debit';
 
     public const CATEGORY_TOP_UP = 'top_up';
+
     public const CATEGORY_WITHDRAWAL = 'withdrawal';
+
     public const CATEGORY_TOURNAMENT_CREATION = 'tournament_creation';
+
     public const CATEGORY_TOURNAMENT_REGISTRATION = 'tournament_registration';
+
+    public const CATEGORY_TOURNAMENT_REGISTRATION_REFUND = 'tournament_registration_refund';
 
     protected $fillable = [
         'wallet_id',

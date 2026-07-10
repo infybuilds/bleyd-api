@@ -202,6 +202,9 @@ Route::prefix('v1')->group(function (): void {
         Route::patch('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'update']);
         Route::delete('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'destroy']);
         Route::post('/tournaments/{tournament}/players/{player}/check-in', [TournamentPlayerController::class, 'checkIn']);
+        Route::post('/tournaments/{tournament}/players/{player}/approve', [TournamentPlayerController::class, 'approve']);
+        Route::post('/tournaments/{tournament}/players/{player}/decline', [TournamentPlayerController::class, 'decline']);
+        Route::post('/tournaments/{tournament}/players/{player}/accept', [TournamentPlayerController::class, 'accept']);
         Route::post('/tournaments/{tournament}/players/reassign-seeds', [TournamentPlayerController::class, 'reassignSeeds']);
         Route::post('/tournaments/{tournament}/stations', [TournamentStationController::class, 'store']);
         Route::put('/tournaments/{tournament}/stations/{station}', [TournamentStationController::class, 'update']);

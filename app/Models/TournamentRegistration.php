@@ -16,6 +16,7 @@ class TournamentRegistration extends Model
         'fee_type',
         'fee_amount',
         'require_payment',
+        'require_approval',
         'require_check_in',
         'check_in_duration',
         'check_in_admin_only',
@@ -33,6 +34,7 @@ class TournamentRegistration extends Model
         return [
             'fee_amount' => 'decimal:2',
             'require_payment' => 'boolean',
+            'require_approval' => 'boolean',
             'require_check_in' => 'boolean',
             'check_in_admin_only' => 'boolean',
             'is_tentative' => 'boolean',

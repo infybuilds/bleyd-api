@@ -23,6 +23,7 @@ class UpsertTournamentRegistrationRequest extends FormRequest
             'fee_type' => ['sometimes', Rule::in(['free', 'paid'])],
             'fee_amount' => ['sometimes', 'nullable', 'numeric', 'min:0'],
             'require_payment' => ['sometimes', 'boolean'],
+            'require_approval' => ['sometimes', 'boolean'],
             'require_check_in' => ['sometimes', 'boolean'],
             'check_in_duration' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'check_in_admin_only' => ['sometimes', 'boolean'],

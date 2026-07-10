@@ -241,7 +241,19 @@ class WalletService
         ?int $sourceId = null,
         ?string $notes = null
     ): void {
-        if ($amountMinor <= 0 || (int) $payer->id === (int) $recipient->id) {
+        if ($amountMinor <= 0) {
+            return;
+        }
+
+        if ((int) $payer->id === (int) $recipient->id) {
+            $this->recordSelfRegistrationTransfer(
+                user: $payer,
+                amountMinor: $amountMinor,
+                sourceType: $sourceType,
+                sourceId: $sourceId,
+                notes: $notes,
+            );
+
             return;
         }
 
@@ -305,6 +317,157 @@ class WalletService
                 'source_id' => $sourceId,
                 'reference' => $recipientReference,
                 'notes' => $notes ?? 'Tournament registration fee received.',
+            ]);
+        });
+    }
+
+    /**
+     * Record a paired, net-zero registration transfer when the payer and recipient are the
+     * same account (e.g. an organizer joining their own paid tournament, or a child of the
+     * organizer joining). The wallet balance is intentionally unchanged, but both legs are
+     * persisted so the join — or its refund — is always traceable rather than silently skipped.
+     */
+    private function recordSelfRegistrationTransfer(
+        User $user,
+        int $amountMinor,
+        ?string $sourceType = null,
+        ?int $sourceId = null,
+        ?string $notes = null,
+        string $category = WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
+        ?string $debitNotes = null,
+        ?string $creditNotes = null
+    ): void {
+        DB::transaction(function () use ($user, $amountMinor, $sourceType, $sourceId, $notes, $category, $debitNotes, $creditNotes): void {
+            $wallet = Wallet::query()
+                ->where('user_id', $user->id)
+                ->lockForUpdate()
+                ->first() ?? $this->walletFor($user);
+
+            $balance = $wallet->balance_bz_minor;
+
+            WalletTransaction::query()->create([
+                'wallet_id' => $wallet->id,
+                'user_id' => $user->id,
+                'actor_user_id' => $user->id,
+                'type' => WalletTransaction::TYPE_DEBIT,
+                'category' => $category,
+                'amount_bz_minor' => $amountMinor,
+                'balance_before_bz_minor' => $balance,
+                'balance_after_bz_minor' => $balance,
+                'source_type' => $sourceType,
+                'source_id' => $sourceId,
+                'reference' => $this->reference('BLEYDPH'),
+                'notes' => $debitNotes ?? $notes ?? 'Tournament registration fee (self-join, net zero).',
+            ]);
+
+            WalletTransaction::query()->create([
+                'wallet_id' => $wallet->id,
+                'user_id' => $user->id,
+                'actor_user_id' => $user->id,
+                'type' => WalletTransaction::TYPE_CREDIT,
+                'category' => $category,
+                'amount_bz_minor' => $amountMinor,
+                'balance_before_bz_minor' => $balance,
+                'balance_after_bz_minor' => $balance,
+                'source_type' => $sourceType,
+                'source_id' => $sourceId,
+                'reference' => $this->reference('BLEYDPH'),
+                'notes' => $creditNotes ?? $notes ?? 'Tournament registration fee received (self-join, net zero).',
+            ]);
+        });
+    }
+
+    /**
+     * Reverse a tournament registration charge (PRD-13). Credits the account that originally
+     * paid and debits the account that received the fee — the inverse of
+     * transferTournamentRegistrationFee. A self-join (payer === recipient) reverses as a
+     * net-zero pair. Callers resolve the amount from the original debit so an uncharged join
+     * refunds nothing.
+     */
+    public function refundTournamentRegistrationFee(
+        User $originalPayer,
+        User $originalRecipient,
+        int $amountMinor,
+        ?string $sourceType = null,
+        ?int $sourceId = null,
+        ?string $notes = null
+    ): void {
+        if ($amountMinor <= 0) {
+            return;
+        }
+
+        if ((int) $originalPayer->id === (int) $originalRecipient->id) {
+            $this->recordSelfRegistrationTransfer(
+                user: $originalPayer,
+                amountMinor: $amountMinor,
+                sourceType: $sourceType,
+                sourceId: $sourceId,
+                notes: $notes,
+                category: WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND,
+                debitNotes: 'Tournament registration refund clawback (self-join, net zero).',
+                creditNotes: $notes ?? 'Tournament registration refund (self-join, net zero).',
+            );
+
+            return;
+        }
+
+        DB::transaction(function () use ($originalPayer, $originalRecipient, $amountMinor, $sourceType, $sourceId, $notes): void {
+            $walletIds = collect([$originalPayer->id, $originalRecipient->id])->unique()->sort()->values();
+            $wallets = Wallet::query()
+                ->whereIn('user_id', $walletIds)
+                ->orderBy('user_id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('user_id');
+
+            $refundToWallet = $wallets->get($originalPayer->id) ?? $this->walletFor($originalPayer);
+            $clawbackWallet = $wallets->get($originalRecipient->id) ?? $this->walletFor($originalRecipient);
+
+            if ($clawbackWallet->balance_bz_minor < $amountMinor) {
+                throw ValidationException::withMessages([
+                    'wallet' => ['Organizer balance is insufficient to refund this tournament registration.'],
+                ]);
+            }
+
+            $refundToBefore = $refundToWallet->balance_bz_minor;
+            $refundToAfter = $refundToBefore + $amountMinor;
+            $clawbackBefore = $clawbackWallet->balance_bz_minor;
+            $clawbackAfter = $clawbackBefore - $amountMinor;
+
+            $refundToWallet->balance_bz_minor = $refundToAfter;
+            $refundToWallet->save();
+
+            $clawbackWallet->balance_bz_minor = $clawbackAfter;
+            $clawbackWallet->save();
+
+            WalletTransaction::query()->create([
+                'wallet_id' => $refundToWallet->id,
+                'user_id' => $originalPayer->id,
+                'actor_user_id' => $originalPayer->id,
+                'type' => WalletTransaction::TYPE_CREDIT,
+                'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND,
+                'amount_bz_minor' => $amountMinor,
+                'balance_before_bz_minor' => $refundToBefore,
+                'balance_after_bz_minor' => $refundToAfter,
+                'source_type' => $sourceType,
+                'source_id' => $sourceId,
+                'reference' => $this->reference('BLEYDPH'),
+                'notes' => $notes ?? 'Tournament registration refund.',
+            ]);
+
+            WalletTransaction::query()->create([
+                'wallet_id' => $clawbackWallet->id,
+                'user_id' => $originalRecipient->id,
+                'actor_user_id' => $originalPayer->id,
+                'type' => WalletTransaction::TYPE_DEBIT,
+                'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND,
+                'amount_bz_minor' => $amountMinor,
+                'balance_before_bz_minor' => $clawbackBefore,
+                'balance_after_bz_minor' => $clawbackAfter,
+                'source_type' => $sourceType,
+                'source_id' => $sourceId,
+                'reference' => $this->reference('BLEYDPH'),
+                'notes' => 'Tournament registration refund clawback.',
             ]);
         });
     }

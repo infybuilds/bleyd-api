@@ -8,13 +8,19 @@ use App\Http\Requests\Api\V1\UpdateTournamentPlayerRequest;
 use App\Http\Resources\Api\V1\TournamentPlayerResource;
 use App\Models\Tournament;
 use App\Models\TournamentPlayer;
+use App\Models\User;
+use App\Models\WalletTransaction;
 use App\Services\Auth\ActivePlayerProfileResolver;
 use App\Services\Tournament\RegisterTournamentPlayerService;
 use App\Services\Tournament\TournamentParticipationGateService;
+use App\Services\Wallet\WalletMoney;
+use App\Services\Wallet\WalletService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class TournamentPlayerController extends Controller
 {
@@ -22,6 +28,7 @@ class TournamentPlayerController extends Controller
         private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
         private readonly RegisterTournamentPlayerService $registerTournamentPlayerService,
         private readonly TournamentParticipationGateService $tournamentParticipationGateService,
+        private readonly WalletService $walletService,
     ) {}
 
     public function index(Request $request, Tournament $tournament): AnonymousResourceCollection
@@ -133,9 +140,58 @@ class TournamentPlayerController extends Controller
             $this->tournamentParticipationGateService->ensureSelfWithdrawAllowed($tournament, $player);
         }
 
-        $player->delete();
+        DB::transaction(function () use ($tournament, $player): void {
+            $this->refundTournamentRegistrationFeeIfCharged($tournament, $player);
+            $player->delete();
+        });
 
         return response()->noContent();
+    }
+
+    /**
+     * Auto-refund a paid tournament registration when the player is removed or self-withdraws
+     * (PRD-13). Reverses the exact original debit if one exists; a free/legacy/uncharged join
+     * or an already-refunded entry is a no-op.
+     */
+    private function refundTournamentRegistrationFeeIfCharged(Tournament $tournament, TournamentPlayer $player): void
+    {
+        $originalDebit = WalletTransaction::query()
+            ->where('source_type', TournamentPlayer::class)
+            ->where('source_id', $player->id)
+            ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION)
+            ->where('type', WalletTransaction::TYPE_DEBIT)
+            ->orderByDesc('id')
+            ->first();
+
+        if (! $originalDebit instanceof WalletTransaction) {
+            return;
+        }
+
+        $alreadyRefunded = WalletTransaction::query()
+            ->where('source_type', TournamentPlayer::class)
+            ->where('source_id', $player->id)
+            ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND)
+            ->exists();
+
+        if ($alreadyRefunded) {
+            return;
+        }
+
+        $originalPayer = User::query()->find((int) $originalDebit->user_id);
+        $organizer = User::query()->find((int) $tournament->organizer_user_id);
+
+        if (! $originalPayer instanceof User || ! $organizer instanceof User) {
+            return;
+        }
+
+        $this->walletService->refundTournamentRegistrationFee(
+            originalPayer: $originalPayer,
+            originalRecipient: $organizer,
+            amountMinor: (int) $originalDebit->amount_bz_minor,
+            sourceType: TournamentPlayer::class,
+            sourceId: $player->id,
+            notes: 'Tournament registration refund on player removal.',
+        );
     }
 
     public function checkIn(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
@@ -162,6 +218,145 @@ class TournamentPlayerController extends Controller
             $player->status = 'active';
         }
 
+        $player->save();
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+        return new TournamentPlayerResource($player);
+    }
+
+    /**
+     * Organizer approves a pending (requested) player (PRD-17). For a paid tournament the fee
+     * is charged on approval (fails loudly if the payer's wallet cannot cover it).
+     */
+    public function approve(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+        abort_if(
+            (int) $actor->id !== (int) $tournament->organizer_user_id,
+            Response::HTTP_FORBIDDEN,
+            'Only organizers can approve tournament players.'
+        );
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+
+        if ($player->status !== 'pending') {
+            throw ValidationException::withMessages([
+                'status' => ['Only pending players can be approved.'],
+            ]);
+        }
+
+        $this->chargeAndActivatePendingPlayer($tournament, $player, $actor, 'Tournament registration fee (approved).');
+
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+        return new TournamentPlayerResource($player);
+    }
+
+    /**
+     * The invited user accepts an organizer-created invite of their own profile (PRD-11-B).
+     * Accepting charges the invited user's wallet (fails loudly if unfunded) and activates the
+     * entry. Declining is the player self-withdraw path (destroy) — nothing was charged, so
+     * nothing to refund.
+     */
+    public function accept(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+
+        abort_if(
+            (int) $player->user_id !== (int) $actor->id,
+            Response::HTTP_FORBIDDEN,
+            'You can only accept an invite for your own profile.'
+        );
+
+        if ($player->status !== 'pending') {
+            throw ValidationException::withMessages([
+                'status' => ['Only pending invites can be accepted.'],
+            ]);
+        }
+
+        $this->chargeAndActivatePendingPlayer($tournament, $player, $actor, 'Tournament registration fee (invite accepted).');
+
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+        return new TournamentPlayerResource($player);
+    }
+
+    /**
+     * Charge the invited/joining user (the profile owner) for a paid tournament — idempotent,
+     * fails loudly if the payer cannot cover it — and activate the entry. Shared by organizer
+     * approval (PRD-17) and invited-user acceptance (PRD-11-B).
+     */
+    private function chargeAndActivatePendingPlayer(
+        Tournament $tournament,
+        TournamentPlayer $player,
+        User $actor,
+        string $notes,
+    ): void {
+        $registration = $tournament->registration()->first();
+
+        DB::transaction(function () use ($tournament, $player, $registration, $actor, $notes): void {
+            if (($registration?->require_payment ?? false) === true) {
+                $alreadyCharged = WalletTransaction::query()
+                    ->where('source_type', TournamentPlayer::class)
+                    ->where('source_id', $player->id)
+                    ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION)
+                    ->exists();
+
+                if (! $alreadyCharged) {
+                    $feeMinor = WalletMoney::decimalToMinor((string) ($registration->fee_amount ?? '0'));
+                    if ($feeMinor <= 0) {
+                        throw ValidationException::withMessages([
+                            'fee_amount' => ['Paid tournaments must define a registration fee greater than zero.'],
+                        ]);
+                    }
+
+                    $this->walletService->transferTournamentRegistrationFee(
+                        payer: User::query()->findOrFail((int) $player->user_id),
+                        recipient: User::query()->findOrFail((int) $tournament->organizer_user_id),
+                        amountMinor: $feeMinor,
+                        sourceType: TournamentPlayer::class,
+                        sourceId: $player->id,
+                        notes: $notes,
+                    );
+                }
+            }
+
+            $player->status = 'active';
+            if ($player->checked_in_at === null && ! (bool) ($registration?->require_check_in ?? false)) {
+                $player->checked_in_at = now();
+                $player->checked_in_by = $actor->id;
+            }
+            $player->save();
+        });
+    }
+
+    /**
+     * Organizer declines a pending (requested) player (PRD-17). No charge occurred, so nothing
+     * to refund; the entry is marked denied.
+     */
+    public function decline(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+        abort_if(
+            (int) $actor->id !== (int) $tournament->organizer_user_id,
+            Response::HTTP_FORBIDDEN,
+            'Only organizers can decline tournament players.'
+        );
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+
+        if ($player->status !== 'pending') {
+            throw ValidationException::withMessages([
+                'status' => ['Only pending players can be declined.'],
+            ]);
+        }
+
+        $player->status = 'denied';
         $player->save();
         $player->load(['playerProfile', 'category', 'checkedInByUser']);
 

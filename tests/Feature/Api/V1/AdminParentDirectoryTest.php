@@ -80,4 +80,42 @@ class AdminParentDirectoryTest extends TestCase
         Sanctum::actingAs($parent);
         $this->getJson('/api/v1/admin/parents')->assertForbidden();
     }
+
+    public function test_directory_exposes_durable_id_review_urls_from_approved_request(): void
+    {
+        $parent = $this->parentWithChild('id_parent');
+        $request = \App\Models\ParentRequest::query()->create([
+            'requester_user_id' => $parent->id,
+            'request_type' => \App\Models\ParentRequest::TYPE_PARENT_ACCESS,
+            'status' => \App\Models\ParentRequest::STATUS_APPROVED,
+            'id_front_image' => 'id-uploads/parent-requests/'.$parent->id.'/front.jpg',
+            'id_back_image' => 'id-uploads/parent-requests/'.$parent->id.'/back.jpg',
+        ]);
+
+        Sanctum::actingAs($this->admin());
+        $this->getJson('/api/v1/admin/parents')
+            ->assertOk()
+            ->assertJsonPath('data.0.blader_name', 'id_parent')
+            ->assertJsonPath('data.0.id_front_image_url', route('request-images.show', [
+                'type' => 'parent',
+                'requestId' => $request->id,
+                'field' => 'id_front_image',
+            ]))
+            ->assertJsonPath('data.0.id_back_image_url', route('request-images.show', [
+                'type' => 'parent',
+                'requestId' => $request->id,
+                'field' => 'id_back_image',
+            ]));
+    }
+
+    public function test_directory_returns_null_id_urls_when_no_approved_request(): void
+    {
+        $this->parentWithChild('no_id_parent');
+
+        Sanctum::actingAs($this->admin());
+        $this->getJson('/api/v1/admin/parents')
+            ->assertOk()
+            ->assertJsonPath('data.0.id_front_image_url', null)
+            ->assertJsonPath('data.0.id_back_image_url', null);
+    }
 }

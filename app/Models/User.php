@@ -85,6 +85,18 @@ class User extends Authenticatable implements MustVerifyEmailContract
         return $this->hasMany(ParentRequest::class, 'requester_user_id');
     }
 
+    /**
+     * PRD-03: the retained, approved parent-access request that holds this parent's verified ID
+     * images — the durable source for admin re-review after the request lifecycle has ended.
+     */
+    public function approvedParentAccessRequest(): HasOne
+    {
+        return $this->hasOne(ParentRequest::class, 'requester_user_id')
+            ->where('request_type', ParentRequest::TYPE_PARENT_ACCESS)
+            ->where('status', ParentRequest::STATUS_APPROVED)
+            ->latestOfMany();
+    }
+
     public function organizedTournaments(): HasMany
     {
         return $this->hasMany(Tournament::class, 'organizer_user_id');

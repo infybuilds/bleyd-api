@@ -22,7 +22,7 @@ class AdminParentController extends Controller
 
         $query = User::query()
             ->role('parent')
-            ->with('childProfiles')
+            ->with(['childProfiles', 'approvedParentAccessRequest'])
             ->withCount('childProfiles')
             ->orderByDesc('id');
 
@@ -44,7 +44,7 @@ class AdminParentController extends Controller
 
     public function show(User $parent): AdminParentResource
     {
-        $parent->load('childProfiles');
+        $parent->load(['childProfiles', 'approvedParentAccessRequest']);
 
         return new AdminParentResource($parent);
     }

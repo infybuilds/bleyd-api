@@ -169,7 +169,9 @@ class WalletApiTest extends TestCase
         $this->getJson('/api/v1/wallet')
             ->assertOk()
             ->assertJsonPath('data.balance_bz', '900.00')
-            ->assertJsonPath('data.available_bz', '900.00');
+            ->assertJsonPath('data.available_bz', '900.00')
+            // PRD-40: the processing-fee rate is exposed so the player can preview the net payout.
+            ->assertJsonPath('data.withdrawal_fee_rate_percent', '2.5000');
     }
 
     public function test_pending_withdrawals_prevent_over_withdrawal(): void

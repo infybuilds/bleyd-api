@@ -149,6 +149,11 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/users/{user}/payments', [AdminUserActivityController::class, 'payments']);
             Route::get('/admin/users/{user}/battles', [AdminUserActivityController::class, 'battles']);
             Route::get('/admin/users/{user}/tournaments', [AdminUserActivityController::class, 'tournaments']);
+            // PRD-33: child accounts get their own directory detail + independent activity views.
+            Route::get('/admin/children/{childProfile}', [AdminUserActivityController::class, 'child']);
+            Route::get('/admin/children/{childProfile}/payments', [AdminUserActivityController::class, 'childPayments']);
+            Route::get('/admin/children/{childProfile}/battles', [AdminUserActivityController::class, 'childBattles']);
+            Route::get('/admin/children/{childProfile}/tournaments', [AdminUserActivityController::class, 'childTournaments']);
             Route::get('/admin/audit-logs', [AuditLogController::class, 'index']);
             Route::get('/admin/wallet/overview', [AdminWalletController::class, 'overview']);
             Route::get('/admin/wallet/transactions', [AdminWalletController::class, 'transactions']);

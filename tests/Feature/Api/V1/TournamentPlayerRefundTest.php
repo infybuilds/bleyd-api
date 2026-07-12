@@ -125,4 +125,57 @@ class TournamentPlayerRefundTest extends TestCase
         ]);
         $this->assertDatabaseMissing('tournament_players', ['id' => $seat->id]);
     }
+
+    public function test_organizer_refunds_a_blader_who_stays_registered(): void
+    {
+        // PRD-34: refund the fee but keep the entry (status/seed unchanged).
+        [$tournament, $player, $seat] = $this->seatChargedPlayer();
+        $organizer = User::query()->find($tournament->organizer_user_id);
+
+        Sanctum::actingAs($organizer);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/refund")
+            ->assertOk()
+            ->assertJsonPath('data.id', $seat->id)
+            ->assertJsonPath('data.is_registration_refunded', true);
+
+        // Refunded to the player, clawed back from the organizer — and STILL registered.
+        $this->assertSame(20000, (int) Wallet::query()->where('user_id', $player->id)->value('balance_bz_minor'));
+        $this->assertSame(30000, (int) Wallet::query()->where('user_id', $organizer->id)->value('balance_bz_minor'));
+        $this->assertDatabaseHas('tournament_players', ['id' => $seat->id]);
+        $this->assertDatabaseHas('wallet_transactions', [
+            'source_id' => $seat->id,
+            'type' => WalletTransaction::TYPE_CREDIT,
+            'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND,
+            'amount_bz_minor' => 5000,
+        ]);
+    }
+
+    public function test_refund_is_idempotent_and_does_not_double_credit(): void
+    {
+        [$tournament, $player, $seat] = $this->seatChargedPlayer();
+        $organizer = User::query()->find($tournament->organizer_user_id);
+
+        Sanctum::actingAs($organizer);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/refund")->assertOk();
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/refund")->assertOk();
+
+        // Only one refund; the second is a no-op.
+        $this->assertSame(20000, (int) Wallet::query()->where('user_id', $player->id)->value('balance_bz_minor'));
+        $this->assertSame(1, WalletTransaction::query()
+            ->where('source_id', $seat->id)
+            ->where('type', WalletTransaction::TYPE_CREDIT)
+            ->where('category', WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND)
+            ->count());
+    }
+
+    public function test_non_organizer_cannot_refund_a_blader(): void
+    {
+        [$tournament, $player, $seat] = $this->seatChargedPlayer();
+
+        Sanctum::actingAs($player);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/refund")
+            ->assertForbidden();
+
+        $this->assertSame(15000, (int) Wallet::query()->where('user_id', $player->id)->value('balance_bz_minor'));
+    }
 }

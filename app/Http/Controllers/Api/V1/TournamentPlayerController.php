@@ -35,7 +35,7 @@ class TournamentPlayerController extends Controller
     {
         $query = TournamentPlayer::query()
             ->where('tournament_id', $tournament->id)
-            ->with(['playerProfile', 'category', 'checkedInByUser']);
+            ->with(['playerProfile', 'category', 'checkedInByUser', 'walletTransactions']);
 
         if ($request->filled('user_id')) {
             $query->where('player_profile_id', (int) $request->integer('user_id'));
@@ -150,6 +150,30 @@ class TournamentPlayerController extends Controller
             $this->refundTournamentRegistrationFeeIfCharged($tournament, $player);
             $player->delete();
         });
+    }
+
+    /**
+     * PRD-34: refund a blader's registration fee WITHOUT removing them (goodwill / free admission).
+     * Organizer-owner only; reuses the same refund primitive as removal (idempotent — a second
+     * refund is a no-op) but keeps the entry, status, and bracket position intact.
+     */
+    public function refund(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+        abort_if(
+            (int) $actor->id !== (int) $tournament->organizer_user_id,
+            Response::HTTP_FORBIDDEN,
+            'Only the tournament organizer can refund a blader.'
+        );
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+
+        $this->refundTournamentRegistrationFeeIfCharged($tournament, $player);
+
+        $player->load(['playerProfile', 'category', 'checkedInByUser', 'walletTransactions']);
+
+        return new TournamentPlayerResource($player);
     }
 
     /**

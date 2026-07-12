@@ -219,6 +219,8 @@ Route::prefix('v1')->group(function (): void {
         Route::delete('/tournaments/{tournament}/players/{player}/withdrawal-request', [TournamentPlayerController::class, 'cancelWithdrawalRequest']);
         Route::post('/tournaments/{tournament}/players/{player}/withdrawal-request/approve', [TournamentPlayerController::class, 'approveWithdrawal']);
         Route::post('/tournaments/{tournament}/players/{player}/withdrawal-request/decline', [TournamentPlayerController::class, 'declineWithdrawal']);
+        // PRD-34: organizer refunds a blader's fee while keeping them registered.
+        Route::post('/tournaments/{tournament}/players/{player}/refund', [TournamentPlayerController::class, 'refund']);
         Route::post('/tournaments/{tournament}/players/{player}/check-in', [TournamentPlayerController::class, 'checkIn']);
         Route::post('/tournaments/{tournament}/players/{player}/approve', [TournamentPlayerController::class, 'approve']);
         Route::post('/tournaments/{tournament}/players/{player}/decline', [TournamentPlayerController::class, 'decline']);

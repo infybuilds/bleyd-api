@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 
 class TournamentPlayer extends Model
 {
@@ -101,6 +102,15 @@ class TournamentPlayer extends Model
     public function checkedInByUser(): BelongsTo
     {
         return $this->belongsTo(User::class, 'checked_in_by');
+    }
+
+    /**
+     * PRD-34: wallet transactions tied to this entry (registration charge + any refund), used to
+     * derive paid/refunded state for the bladers list without N+1 lookups.
+     */
+    public function walletTransactions(): MorphMany
+    {
+        return $this->morphMany(WalletTransaction::class, 'source');
     }
 
     public function groupMemberships(): HasMany

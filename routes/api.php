@@ -155,6 +155,7 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/wallet/withdrawals', [AdminWalletController::class, 'withdrawals']);
             Route::post('/admin/wallet/withdrawals/{withdrawal}/approve', [AdminWalletController::class, 'approveWithdrawal']);
             Route::post('/admin/wallet/withdrawals/{withdrawal}/reject', [AdminWalletController::class, 'rejectWithdrawal']);
+            Route::post('/admin/wallet/users/{user}/adjust', [AdminWalletController::class, 'adjustBalance']);
             Route::get('/admin/wallet/settings', [AdminWalletController::class, 'settings']);
             Route::patch('/admin/wallet/settings', [AdminWalletController::class, 'updateSettings']);
             Route::get('/organizer-requests', [TournamentRequestController::class, 'index']);

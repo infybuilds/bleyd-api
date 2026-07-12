@@ -157,9 +157,9 @@ class WalletService
 
     public function availableBalanceMinorFor(User $user): int
     {
-        $wallet = $this->walletFor($user);
-
-        return max(0, $wallet->balance_bz_minor - $this->reservedWithdrawalMinorFor($user));
+        // PRD-38: pending withdrawals are now debited (held) at request time, so the real
+        // balance already excludes them — do not subtract reserved again (double-count).
+        return max(0, $this->walletFor($user)->balance_bz_minor);
     }
 
     public function chargeTournamentCreationFee(
@@ -496,10 +496,10 @@ class WalletService
         return DB::transaction(function () use ($actor, $payload, $amountMinor): WalletWithdrawalRequest {
             $wallet = $this->walletFor($actor);
             $lockedWallet = Wallet::query()->whereKey($wallet->id)->lockForUpdate()->firstOrFail();
-            $reservedMinor = $this->reservedWithdrawalMinorFor($actor);
-            $availableMinor = max(0, $lockedWallet->balance_bz_minor - $reservedMinor);
 
-            if ($amountMinor > $availableMinor) {
+            // PRD-38: the request holds (debits) the funds immediately, so the guard is against
+            // the real balance — pending holds have already left the balance.
+            if ($amountMinor > $lockedWallet->balance_bz_minor) {
                 throw ValidationException::withMessages([
                     'amount_bz' => ['Insufficient available BLEYDZ balance.'],
                 ]);
@@ -509,7 +509,7 @@ class WalletService
             $feeMinor = (int) round($amountMinor * ($feeRate / 100));
             $netMinor = max(0, $amountMinor - $feeMinor);
 
-            return WalletWithdrawalRequest::query()->create([
+            $withdrawal = WalletWithdrawalRequest::query()->create([
                 'user_id' => $actor->id,
                 'wallet_id' => $lockedWallet->id,
                 'amount_bz_minor' => $amountMinor,
@@ -521,7 +521,30 @@ class WalletService
                 'user_notes' => $payload['user_notes'] ?? null,
                 'status' => WalletWithdrawalRequest::STATUS_PENDING,
                 'processing_due_at' => now()->addDay(),
-            ])->fresh(['user', 'reviewedByUser']);
+            ]);
+
+            // PRD-38: hold the funds — debit the balance now and record the ledger leg.
+            $before = $lockedWallet->balance_bz_minor;
+            $after = $before - $amountMinor;
+            $lockedWallet->balance_bz_minor = $after;
+            $lockedWallet->save();
+
+            WalletTransaction::query()->create([
+                'wallet_id' => $lockedWallet->id,
+                'user_id' => $actor->id,
+                'actor_user_id' => $actor->id,
+                'type' => WalletTransaction::TYPE_DEBIT,
+                'category' => WalletTransaction::CATEGORY_WITHDRAWAL_HOLD,
+                'amount_bz_minor' => $amountMinor,
+                'balance_before_bz_minor' => $before,
+                'balance_after_bz_minor' => $after,
+                'source_type' => WalletWithdrawalRequest::class,
+                'source_id' => $withdrawal->id,
+                'reference' => $this->reference('WDR'),
+                'notes' => $payload['user_notes'] ?? null,
+            ]);
+
+            return $withdrawal->fresh(['user', 'reviewedByUser']);
         });
     }
 
@@ -828,78 +851,54 @@ class WalletService
         }
     }
 
-    public function reviewWithdrawal(
-        User $actor,
-        WalletWithdrawalRequest $withdrawal,
-        string $nextStatus,
-        ?string $adminNotes = null
-    ): WalletWithdrawalRequest {
-        $this->ensureAdmin($actor);
+    /**
+     * PRD-38: return funds held on a withdrawal request back to the wallet. Idempotent — only
+     * refunds when a hold leg exists and no refund was recorded yet. Must run inside a DB
+     * transaction; locks the wallet row before crediting.
+     */
+    private function refundHeldWithdrawal(WalletWithdrawalRequest $withdrawal, User $actor): void
+    {
+        $hasHold = WalletTransaction::query()
+            ->where('source_type', WalletWithdrawalRequest::class)
+            ->where('source_id', $withdrawal->id)
+            ->where('category', WalletTransaction::CATEGORY_WITHDRAWAL_HOLD)
+            ->exists();
 
-        if (! in_array($nextStatus, [
-            WalletWithdrawalRequest::STATUS_APPROVED,
-            WalletWithdrawalRequest::STATUS_REJECTED,
-        ], true)) {
-            throw ValidationException::withMessages([
-                'status' => ['Unsupported withdrawal status.'],
-            ]);
+        if (! $hasHold) {
+            // Legacy request created before hold-on-request: nothing was debited, nothing to refund.
+            return;
         }
 
-        return DB::transaction(function () use ($actor, $withdrawal, $nextStatus, $adminNotes): WalletWithdrawalRequest {
-            $lockedWithdrawal = WalletWithdrawalRequest::query()
-                ->whereKey($withdrawal->id)
-                ->lockForUpdate()
-                ->firstOrFail();
+        $alreadyRefunded = WalletTransaction::query()
+            ->where('source_type', WalletWithdrawalRequest::class)
+            ->where('source_id', $withdrawal->id)
+            ->where('category', WalletTransaction::CATEGORY_WITHDRAWAL_REFUND)
+            ->exists();
 
-            if ($lockedWithdrawal->status !== WalletWithdrawalRequest::STATUS_PENDING) {
-                throw ValidationException::withMessages([
-                    'status' => ['Only pending withdrawal requests can be reviewed.'],
-                ]);
-            }
+        if ($alreadyRefunded) {
+            return;
+        }
 
-            $lockedWithdrawal->status = $nextStatus;
-            $lockedWithdrawal->reviewed_by_user_id = $actor->id;
-            $lockedWithdrawal->reviewed_at = now();
-            $lockedWithdrawal->admin_notes = $adminNotes;
+        $wallet = Wallet::query()->whereKey($withdrawal->wallet_id)->lockForUpdate()->firstOrFail();
+        $before = $wallet->balance_bz_minor;
+        $after = $before + $withdrawal->amount_bz_minor;
+        $wallet->balance_bz_minor = $after;
+        $wallet->save();
 
-            if ($nextStatus === WalletWithdrawalRequest::STATUS_APPROVED) {
-                $wallet = Wallet::query()
-                    ->whereKey($lockedWithdrawal->wallet_id)
-                    ->lockForUpdate()
-                    ->firstOrFail();
-
-                if ($wallet->balance_bz_minor < $lockedWithdrawal->amount_bz_minor) {
-                    throw ValidationException::withMessages([
-                        'amount_bz' => ['Wallet balance is no longer sufficient for this withdrawal.'],
-                    ]);
-                }
-
-                $before = $wallet->balance_bz_minor;
-                $after = $before - $lockedWithdrawal->amount_bz_minor;
-
-                $wallet->balance_bz_minor = $after;
-                $wallet->save();
-
-                WalletTransaction::query()->create([
-                    'wallet_id' => $wallet->id,
-                    'user_id' => $lockedWithdrawal->user_id,
-                    'actor_user_id' => $actor->id,
-                    'type' => WalletTransaction::TYPE_DEBIT,
-                    'category' => WalletTransaction::CATEGORY_WITHDRAWAL,
-                    'amount_bz_minor' => $lockedWithdrawal->amount_bz_minor,
-                    'balance_before_bz_minor' => $before,
-                    'balance_after_bz_minor' => $after,
-                    'source_type' => WalletWithdrawalRequest::class,
-                    'source_id' => $lockedWithdrawal->id,
-                    'reference' => $this->reference('WDR'),
-                    'notes' => $adminNotes,
-                ]);
-            }
-
-            $lockedWithdrawal->save();
-
-            return $lockedWithdrawal->fresh(['user', 'reviewedByUser']);
-        });
+        WalletTransaction::query()->create([
+            'wallet_id' => $wallet->id,
+            'user_id' => $withdrawal->user_id,
+            'actor_user_id' => $actor->id,
+            'type' => WalletTransaction::TYPE_CREDIT,
+            'category' => WalletTransaction::CATEGORY_WITHDRAWAL_REFUND,
+            'amount_bz_minor' => $withdrawal->amount_bz_minor,
+            'balance_before_bz_minor' => $before,
+            'balance_after_bz_minor' => $after,
+            'source_type' => WalletWithdrawalRequest::class,
+            'source_id' => $withdrawal->id,
+            'reference' => $this->reference('WDR'),
+            'notes' => 'Withdrawal declined — held funds returned.',
+        ]);
     }
 
     /**
@@ -930,33 +929,51 @@ class WalletService
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if ($wallet->balance_bz_minor < $lockedWithdrawal->amount_bz_minor) {
-                throw ValidationException::withMessages([
-                    'amount_bz' => ['Wallet balance is no longer sufficient for this withdrawal.'],
+            $receiptPath = $receipt->store("wallet-withdrawal-receipts/{$lockedWithdrawal->id}", 'local');
+
+            // PRD-38: the funds were already held (debited) when the request was created, so
+            // approval must NOT debit again. Finalize the existing hold into the payout
+            // withdrawal (single readable ledger row). Legacy requests made before the
+            // hold-on-request model have no hold leg, so debit once here as a fallback.
+            $hold = WalletTransaction::query()
+                ->where('source_type', WalletWithdrawalRequest::class)
+                ->where('source_id', $lockedWithdrawal->id)
+                ->where('category', WalletTransaction::CATEGORY_WITHDRAWAL_HOLD)
+                ->first();
+
+            if ($hold !== null) {
+                $hold->category = WalletTransaction::CATEGORY_WITHDRAWAL;
+                if (($payload['admin_notes'] ?? null) !== null) {
+                    $hold->notes = $payload['admin_notes'];
+                }
+                $hold->save();
+            } else {
+                if ($wallet->balance_bz_minor < $lockedWithdrawal->amount_bz_minor) {
+                    throw ValidationException::withMessages([
+                        'amount_bz' => ['Wallet balance is no longer sufficient for this withdrawal.'],
+                    ]);
+                }
+
+                $before = $wallet->balance_bz_minor;
+                $after = $before - $lockedWithdrawal->amount_bz_minor;
+                $wallet->balance_bz_minor = $after;
+                $wallet->save();
+
+                WalletTransaction::query()->create([
+                    'wallet_id' => $wallet->id,
+                    'user_id' => $lockedWithdrawal->user_id,
+                    'actor_user_id' => $actor->id,
+                    'type' => WalletTransaction::TYPE_DEBIT,
+                    'category' => WalletTransaction::CATEGORY_WITHDRAWAL,
+                    'amount_bz_minor' => $lockedWithdrawal->amount_bz_minor,
+                    'balance_before_bz_minor' => $before,
+                    'balance_after_bz_minor' => $after,
+                    'source_type' => WalletWithdrawalRequest::class,
+                    'source_id' => $lockedWithdrawal->id,
+                    'reference' => $this->reference('WDR'),
+                    'notes' => $payload['admin_notes'] ?? null,
                 ]);
             }
-
-            $receiptPath = $receipt->store("wallet-withdrawal-receipts/{$lockedWithdrawal->id}", 'local');
-            $before = $wallet->balance_bz_minor;
-            $after = $before - $lockedWithdrawal->amount_bz_minor;
-
-            $wallet->balance_bz_minor = $after;
-            $wallet->save();
-
-            WalletTransaction::query()->create([
-                'wallet_id' => $wallet->id,
-                'user_id' => $lockedWithdrawal->user_id,
-                'actor_user_id' => $actor->id,
-                'type' => WalletTransaction::TYPE_DEBIT,
-                'category' => WalletTransaction::CATEGORY_WITHDRAWAL,
-                'amount_bz_minor' => $lockedWithdrawal->amount_bz_minor,
-                'balance_before_bz_minor' => $before,
-                'balance_after_bz_minor' => $after,
-                'source_type' => WalletWithdrawalRequest::class,
-                'source_id' => $lockedWithdrawal->id,
-                'reference' => $this->reference('WDR'),
-                'notes' => $payload['admin_notes'] ?? null,
-            ]);
 
             $lockedWithdrawal->status = WalletWithdrawalRequest::STATUS_APPROVED;
             $lockedWithdrawal->reviewed_by_user_id = $actor->id;
@@ -999,6 +1016,9 @@ class WalletService
                     'status' => ['Only pending withdrawal requests can be rejected.'],
                 ]);
             }
+
+            // PRD-38: return the funds held when the request was created.
+            $this->refundHeldWithdrawal($lockedWithdrawal, $actor);
 
             $lockedWithdrawal->status = WalletWithdrawalRequest::STATUS_REJECTED;
             $lockedWithdrawal->reviewed_by_user_id = $actor->id;

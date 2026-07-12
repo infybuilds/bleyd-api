@@ -316,7 +316,8 @@ class WalletService
         int $amountMinor,
         ?string $sourceType = null,
         ?int $sourceId = null,
-        ?string $notes = null
+        ?string $notes = null,
+        ?int $initiatingProfileId = null
     ): void {
         if ($amountMinor <= 0) {
             return;
@@ -329,12 +330,13 @@ class WalletService
                 sourceType: $sourceType,
                 sourceId: $sourceId,
                 notes: $notes,
+                initiatingProfileId: $initiatingProfileId,
             );
 
             return;
         }
 
-        DB::transaction(function () use ($payer, $recipient, $amountMinor, $sourceType, $sourceId, $notes): void {
+        DB::transaction(function () use ($payer, $recipient, $amountMinor, $sourceType, $sourceId, $notes, $initiatingProfileId): void {
             $walletIds = collect([$payer->id, $recipient->id])->unique()->sort()->values();
             $wallets = Wallet::query()
                 ->whereIn('user_id', $walletIds)
@@ -370,6 +372,7 @@ class WalletService
                 'wallet_id' => $payerWallet->id,
                 'user_id' => $payer->id,
                 'actor_user_id' => $payer->id,
+                'player_profile_id' => $initiatingProfileId,
                 'type' => WalletTransaction::TYPE_DEBIT,
                 'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
                 'amount_bz_minor' => $amountMinor,
@@ -385,6 +388,7 @@ class WalletService
                 'wallet_id' => $recipientWallet->id,
                 'user_id' => $recipient->id,
                 'actor_user_id' => $payer->id,
+                'player_profile_id' => $initiatingProfileId,
                 'type' => WalletTransaction::TYPE_CREDIT,
                 'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
                 'amount_bz_minor' => $amountMinor,
@@ -412,9 +416,10 @@ class WalletService
         ?string $notes = null,
         string $category = WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
         ?string $debitNotes = null,
-        ?string $creditNotes = null
+        ?string $creditNotes = null,
+        ?int $initiatingProfileId = null
     ): void {
-        DB::transaction(function () use ($user, $amountMinor, $sourceType, $sourceId, $notes, $category, $debitNotes, $creditNotes): void {
+        DB::transaction(function () use ($user, $amountMinor, $sourceType, $sourceId, $notes, $category, $debitNotes, $creditNotes, $initiatingProfileId): void {
             $wallet = Wallet::query()
                 ->where('user_id', $user->id)
                 ->lockForUpdate()
@@ -426,6 +431,7 @@ class WalletService
                 'wallet_id' => $wallet->id,
                 'user_id' => $user->id,
                 'actor_user_id' => $user->id,
+                'player_profile_id' => $initiatingProfileId,
                 'type' => WalletTransaction::TYPE_DEBIT,
                 'category' => $category,
                 'amount_bz_minor' => $amountMinor,
@@ -441,6 +447,7 @@ class WalletService
                 'wallet_id' => $wallet->id,
                 'user_id' => $user->id,
                 'actor_user_id' => $user->id,
+                'player_profile_id' => $initiatingProfileId,
                 'type' => WalletTransaction::TYPE_CREDIT,
                 'category' => $category,
                 'amount_bz_minor' => $amountMinor,
@@ -677,6 +684,8 @@ class WalletService
         return [
             'actorUser',
             'user',
+            // PRD-29: initiating child profile for child-attributed rows.
+            'playerProfile',
             'source' => function ($morphTo): void {
                 $morphTo->morphWith([TournamentPlayer::class => ['tournament']]);
             },

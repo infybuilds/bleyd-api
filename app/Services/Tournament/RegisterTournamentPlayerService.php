@@ -115,8 +115,13 @@ class RegisterTournamentPlayerService
 
         unset($payload['check_in']);
 
+        // PRD-29: attribute a child-initiated charge to the child profile (money still debits the
+        // parent's shared wallet). Only child profiles carry this snapshot; adults stay parent/self.
+        $initiatingProfileId = $targetProfile->kind === 'child' ? (int) $targetProfile->id : null;
+
         return DB::transaction(function () use (
             $actorOwnsTarget,
+            $initiatingProfileId,
             $legacyProfilelessPlayer,
             $payload,
             $registration,
@@ -150,6 +155,7 @@ class RegisterTournamentPlayerService
                     sourceType: TournamentPlayer::class,
                     sourceId: $player->id,
                     notes: 'Tournament registration fee.',
+                    initiatingProfileId: $initiatingProfileId,
                 );
             }
 

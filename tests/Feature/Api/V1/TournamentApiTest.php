@@ -326,7 +326,9 @@ class TournamentApiTest extends TestCase
             'format_id' => $format->id,
             'title' => 'Create Cup',
             'summary' => 'Created via API',
-            'status' => 'registration_open',
+            // PRD-26: publish now requires banner+location (covered by TournamentCreationRequiredFieldsTest);
+            // this persistence test creates a draft, which is exempt.
+            'status' => 'draft',
             'max_players' => 16,
             'has_placement_matches' => true,
         ]);
@@ -338,7 +340,7 @@ class TournamentApiTest extends TestCase
         $this->assertDatabaseHas('tournaments', [
             'title' => 'Create Cup',
             'organizer_user_id' => $user->id,
-            'status' => 'registration_open',
+            'status' => 'draft',
         ]);
     }
 
@@ -374,6 +376,7 @@ class TournamentApiTest extends TestCase
 
         $response = $this->postJson('/api/v1/tournaments', [
             'title' => 'Double Stage Swiss Group Cup',
+            'status' => 'draft', // PRD-26: settings-persistence test, exempt from publish banner/location.
             'type_name' => 'double_stage',
             'format_name' => 'single_elimination',
             'double_stage_group_size' => 6,
@@ -455,6 +458,7 @@ class TournamentApiTest extends TestCase
 
         $response = $this->postJson('/api/v1/tournaments', [
             'title' => 'Round Robin Tie Break Cup',
+            'status' => 'draft', // PRD-26: settings-persistence test, exempt from publish banner/location.
             'type_name' => 'single_stage',
             'format_name' => 'round_robin',
             'round_robin_rounds_per_opponent' => 2,
@@ -522,6 +526,7 @@ class TournamentApiTest extends TestCase
             'type_id' => $type->id,
             'format_id' => $format->id,
             'title' => 'Banner Cup',
+            'status' => 'draft', // PRD-26: banner-upload test; draft exempts the location requirement.
             'banner' => $banner,
         ], [
             'Accept' => 'application/json',
@@ -824,6 +829,9 @@ class TournamentApiTest extends TestCase
             'type_id' => $type->id,
             'format_id' => $format->id,
             'title' => 'Restricted Create Cup',
+            // PRD-26: draft skips the publish-only banner/location rules so this asserts the
+            // role gate (403), not field validation.
+            'status' => 'draft',
         ];
 
         $player = User::factory()->create();
@@ -855,6 +863,8 @@ class TournamentApiTest extends TestCase
             'type_id' => $type->id,
             'format_id' => $format->id,
             'title' => 'Expired Organizer Cup',
+            // PRD-26: draft skips publish-only banner/location rules so this asserts the grant gate.
+            'status' => 'draft',
         ])->assertForbidden();
     }
 
@@ -874,6 +884,7 @@ class TournamentApiTest extends TestCase
             'type_id' => $type->id,
             'format_id' => $format->id,
             'title' => 'Renewal Cup',
+            'status' => 'draft', // PRD-26: grant-behaviour test, exempt from publish banner/location.
         ])->assertCreated();
 
         $this->assertDatabaseHas('organizer_grants', [
@@ -1061,6 +1072,7 @@ class TournamentApiTest extends TestCase
             'format_id' => $format->id,
             'title' => 'Slugged Cup',
             'slug' => 'slugged-cup',
+            'status' => 'draft', // PRD-26: slug-uniqueness test, exempt from publish banner/location.
         ];
 
         $this->postJson('/api/v1/tournaments', $payload)->assertCreated();

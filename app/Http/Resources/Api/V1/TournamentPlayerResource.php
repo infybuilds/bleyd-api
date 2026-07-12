@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Models\WalletTransaction;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Facades\Storage;
@@ -41,6 +42,10 @@ class TournamentPlayerResource extends JsonResource
             'withdrawal_requested_at' => $this->withdrawal_requested_at,
             'withdrawal_reason' => $this->withdrawal_reason,
             'withdrawal_reviewed_at' => $this->withdrawal_reviewed_at,
+            // PRD-34: derive paid / already-refunded state (from the eager-loaded transactions) so
+            // the bladers list can gate the Refund button without extra requests.
+            'paid_registration' => $this->resolvePaidRegistration(),
+            'is_registration_refunded' => $this->resolveIsRefunded(),
             'payment_proof_path' => $this->payment_proof_path,
             'payment_proof_url' => $this->paymentProofUrl($this->payment_proof_path),
             'user' => $this->whenLoaded('playerProfile', function (): ?array {
@@ -97,6 +102,33 @@ class TournamentPlayerResource extends JsonResource
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];
+    }
+
+    /**
+     * A charged (paid) registration has a TOURNAMENT_REGISTRATION debit. Resolves only from the
+     * eager-loaded relation to avoid N+1; null when not loaded.
+     */
+    private function resolvePaidRegistration(): ?bool
+    {
+        if (! $this->relationLoaded('walletTransactions')) {
+            return null;
+        }
+
+        return $this->walletTransactions->contains(
+            fn ($txn): bool => $txn->category === WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION
+                && $txn->type === WalletTransaction::TYPE_DEBIT
+        );
+    }
+
+    private function resolveIsRefunded(): ?bool
+    {
+        if (! $this->relationLoaded('walletTransactions')) {
+            return null;
+        }
+
+        return $this->walletTransactions->contains(
+            fn ($txn): bool => $txn->category === WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND
+        );
     }
 
     private function paymentProofUrl(?string $path): ?string

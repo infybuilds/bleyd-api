@@ -1065,9 +1065,9 @@ class WalletService
             $lockedWithdrawal->reviewed_by_user_id = $actor->id;
             $lockedWithdrawal->reviewed_at = now();
             $lockedWithdrawal->processed_at = now();
-            $lockedWithdrawal->payout_sender_name = $payload['payout_sender_name'];
-            $lockedWithdrawal->payout_sender_mobile = $payload['payout_sender_mobile'];
-            $lockedWithdrawal->payout_reference = $payload['payout_reference'] ?? null;
+            $lockedWithdrawal->payout_sender_name = $payload['payout_sender_name'] ?? null;
+            $lockedWithdrawal->payout_sender_mobile = $payload['payout_sender_mobile'] ?? null;
+            $lockedWithdrawal->payout_reference = $payload['payout_reference'];
             $lockedWithdrawal->payout_receipt_path = $receiptPath;
             $lockedWithdrawal->admin_notes = $payload['admin_notes'] ?? null;
             $lockedWithdrawal->rejection_reason = null;

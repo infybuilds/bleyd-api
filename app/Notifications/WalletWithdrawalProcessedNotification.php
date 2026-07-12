@@ -59,8 +59,12 @@ class WalletWithdrawalProcessedNotification extends Notification
             ->line('Your BLEYDZ withdrawal request was approved and processed.')
             ->line('Amount: '.$this->formatBz($this->withdrawal->amount_bz_minor))
             ->line('Fee: '.$this->formatBz($this->withdrawal->fee_bz_minor))
-            ->line('Net payout: '.$this->formatBz($this->withdrawal->net_bz_minor))
-            ->line('Sent by: '.$this->withdrawal->payout_sender_name);
+            ->line('Net payout: '.$this->formatBz($this->withdrawal->net_bz_minor));
+
+        // PRD-39: sender name is now optional — only surface it when recorded.
+        if ($this->withdrawal->payout_sender_name) {
+            $message->line('Sent by: '.$this->withdrawal->payout_sender_name);
+        }
 
         if ($this->withdrawal->payout_reference) {
             $message->line('Reference: '.$this->withdrawal->payout_reference);

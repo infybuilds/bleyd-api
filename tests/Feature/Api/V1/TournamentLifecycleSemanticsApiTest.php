@@ -77,7 +77,9 @@ test('registration stays pending after the scheduled start when check in is requ
     ]);
 });
 
-test('players can still self withdraw after the scheduled start while the tournament is not ongoing', function () {
+test('players can still request withdrawal after the scheduled start while the tournament is not ongoing', function () {
+    // PRD-28: the withdrawal WINDOW stays open while registration is open (status not ongoing),
+    // even after the scheduled start passes — the request is accepted (removal awaits approval).
     $organizer = User::factory()->create();
     $playerUser = User::factory()->create();
     $playerProfileId = lifecycleAccountProfileId($playerUser);
@@ -100,11 +102,13 @@ test('players can still self withdraw after the scheduled start while the tourna
     Sanctum::actingAs($playerUser);
 
     $this->withHeader('X-Active-Player-Profile', (string) $playerProfileId)
-        ->deleteJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}")
-        ->assertNoContent();
+        ->postJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}/withdrawal-request")
+        ->assertOk()
+        ->assertJsonPath('data.withdrawal_status', 'requested');
 
-    $this->assertDatabaseMissing('tournament_players', [
+    $this->assertDatabaseHas('tournament_players', [
         'id' => $player->id,
+        'withdrawal_status' => 'requested',
     ]);
 });
 

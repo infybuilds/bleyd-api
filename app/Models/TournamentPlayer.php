@@ -12,6 +12,15 @@ class TournamentPlayer extends Model
 {
     use HasFactory;
 
+    // PRD-28: self-withdrawal lifecycle (request → organizer approve/decline).
+    public const WITHDRAWAL_NONE = 'none';
+
+    public const WITHDRAWAL_REQUESTED = 'requested';
+
+    public const WITHDRAWAL_APPROVED = 'approved';
+
+    public const WITHDRAWAL_DECLINED = 'declined';
+
     protected $fillable = [
         'tournament_id',
         'user_id',
@@ -20,6 +29,11 @@ class TournamentPlayer extends Model
         'group_id',
         'seed',
         'status',
+        'withdrawal_status',
+        'withdrawal_requested_at',
+        'withdrawal_reason',
+        'withdrawal_reviewed_by',
+        'withdrawal_reviewed_at',
         'wins',
         'losses',
         'draws',
@@ -49,7 +63,14 @@ class TournamentPlayer extends Model
             'eliminated' => 'boolean',
             'score' => 'decimal:6',
             'checked_in_at' => 'datetime',
+            'withdrawal_requested_at' => 'datetime',
+            'withdrawal_reviewed_at' => 'datetime',
         ];
+    }
+
+    public function withdrawalReviewedByUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'withdrawal_reviewed_by');
     }
 
     public function tournament(): BelongsTo

@@ -36,6 +36,11 @@ class TournamentPlayerResource extends JsonResource
             'score' => $this->score,
             'checked_in_at' => $this->checked_in_at,
             'checked_in_by' => $this->checked_in_by,
+            // PRD-28: self-withdrawal request lifecycle.
+            'withdrawal_status' => $this->withdrawal_status ?? 'none',
+            'withdrawal_requested_at' => $this->withdrawal_requested_at,
+            'withdrawal_reason' => $this->withdrawal_reason,
+            'withdrawal_reviewed_at' => $this->withdrawal_reviewed_at,
             'payment_proof_path' => $this->payment_proof_path,
             'payment_proof_url' => $this->paymentProofUrl($this->payment_proof_path),
             'user' => $this->whenLoaded('playerProfile', function (): ?array {

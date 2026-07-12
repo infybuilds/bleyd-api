@@ -214,6 +214,11 @@ Route::prefix('v1')->group(function (): void {
         Route::put('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'update']);
         Route::patch('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'update']);
         Route::delete('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'destroy']);
+        // PRD-28: self-withdrawal request lifecycle (player requests → organizer approves/declines).
+        Route::post('/tournaments/{tournament}/players/{player}/withdrawal-request', [TournamentPlayerController::class, 'requestWithdrawal']);
+        Route::delete('/tournaments/{tournament}/players/{player}/withdrawal-request', [TournamentPlayerController::class, 'cancelWithdrawalRequest']);
+        Route::post('/tournaments/{tournament}/players/{player}/withdrawal-request/approve', [TournamentPlayerController::class, 'approveWithdrawal']);
+        Route::post('/tournaments/{tournament}/players/{player}/withdrawal-request/decline', [TournamentPlayerController::class, 'declineWithdrawal']);
         Route::post('/tournaments/{tournament}/players/{player}/check-in', [TournamentPlayerController::class, 'checkIn']);
         Route::post('/tournaments/{tournament}/players/{player}/approve', [TournamentPlayerController::class, 'approve']);
         Route::post('/tournaments/{tournament}/players/{player}/decline', [TournamentPlayerController::class, 'decline']);

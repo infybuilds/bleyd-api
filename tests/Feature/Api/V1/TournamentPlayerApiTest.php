@@ -444,8 +444,9 @@ class TournamentPlayerApiTest extends TestCase
             ]);
     }
 
-    public function test_player_can_self_withdraw_before_tournament_start_when_not_checked_in(): void
+    public function test_player_can_request_withdrawal_before_tournament_start_when_not_checked_in(): void
     {
+        // PRD-28: self-exit is now a request (no instant removal); the player stays until approval.
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
         $profile = $this->accountProfileFor($playerUser);
@@ -467,15 +468,17 @@ class TournamentPlayerApiTest extends TestCase
 
         Sanctum::actingAs($playerUser);
 
-        $response = $this->deleteJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}");
-        $response->assertNoContent();
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}/withdrawal-request")
+            ->assertOk()
+            ->assertJsonPath('data.withdrawal_status', 'requested');
 
-        $this->assertDatabaseMissing('tournament_players', [
+        $this->assertDatabaseHas('tournament_players', [
             'id' => $player->id,
+            'withdrawal_status' => 'requested',
         ]);
     }
 
-    public function test_player_cannot_self_withdraw_if_checked_in(): void
+    public function test_player_cannot_request_withdrawal_if_checked_in(): void
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
@@ -499,12 +502,12 @@ class TournamentPlayerApiTest extends TestCase
 
         Sanctum::actingAs($playerUser);
 
-        $response = $this->deleteJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}");
-        $response->assertUnprocessable()
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}/withdrawal-request")
+            ->assertUnprocessable()
             ->assertJsonValidationErrors(['checked_in_at']);
     }
 
-    public function test_player_cannot_self_withdraw_after_tournament_has_started(): void
+    public function test_player_cannot_request_withdrawal_after_tournament_has_started(): void
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
@@ -526,8 +529,8 @@ class TournamentPlayerApiTest extends TestCase
 
         Sanctum::actingAs($playerUser);
 
-        $response = $this->deleteJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}");
-        $response->assertUnprocessable()
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}/withdrawal-request")
+            ->assertUnprocessable()
             ->assertJsonValidationErrors(['status']);
     }
 

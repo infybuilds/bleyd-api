@@ -18,6 +18,13 @@ class WalletTransactionResource extends JsonResource
     {
         $tournament = $this->resolveTournament();
 
+        // PRD-29: a child-initiated charge carries the initiating profile (snapshot). Its presence
+        // — not the profile's live `kind` — is the durable marker, so attribution stays correct
+        // after the child graduates (the row is mutated but blader_name is preserved).
+        $childProfile = $this->relationLoaded('playerProfile') ? $this->playerProfile : null;
+        $parentName = $this->relationLoaded('actorUser') ? $this->actorUser?->blader_name : null;
+        $isChildInitiated = $childProfile !== null;
+
         return [
             'id' => $this->id,
             'wallet_id' => $this->wallet_id,
@@ -32,8 +39,11 @@ class WalletTransactionResource extends JsonResource
             'source_id' => $this->source_id,
             'reference' => $this->reference,
             'notes' => $this->notes,
-            // PRD-16: resolved, human-readable context.
-            'actor_name' => $this->relationLoaded('actorUser') ? $this->actorUser?->blader_name : null,
+            // PRD-16 + PRD-29: actor resolves to the initiating child when present, else the user.
+            'actor_name' => $isChildInitiated ? $childProfile->blader_name : $parentName,
+            'actor_kind' => $isChildInitiated ? 'child' : 'user',
+            // The parent's shared wallet funds a child-initiated charge (PRD-10); null otherwise.
+            'funding_account_name' => $isChildInitiated ? $parentName : null,
             'counterparty_name' => $this->relationLoaded('user') ? $this->user?->blader_name : null,
             'tournament' => $tournament,
             'description' => $this->buildDescription($tournament),

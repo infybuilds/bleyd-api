@@ -34,6 +34,7 @@ class WalletTransaction extends Model
         'wallet_id',
         'user_id',
         'actor_user_id',
+        'player_profile_id',
         'type',
         'category',
         'amount_bz_minor',
@@ -70,6 +71,15 @@ class WalletTransaction extends Model
     public function actorUser(): BelongsTo
     {
         return $this->belongsTo(User::class, 'actor_user_id');
+    }
+
+    /**
+     * PRD-29: the profile that initiated a child-attributed charge (null for parent/adult-initiated
+     * rows). Only its blader_name is surfaced — the wallet stays the parent's (PRD-10).
+     */
+    public function playerProfile(): BelongsTo
+    {
+        return $this->belongsTo(PlayerProfile::class);
     }
 
     public function source(): MorphTo

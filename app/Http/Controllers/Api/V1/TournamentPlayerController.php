@@ -314,6 +314,10 @@ class TournamentPlayerController extends Controller
                         ]);
                     }
 
+                    // PRD-29: on approval, attribute the charge to the child profile if a child joined.
+                    $initiatingProfile = $player->playerProfile()->first();
+                    $initiatingProfileId = $initiatingProfile?->kind === 'child' ? (int) $initiatingProfile->id : null;
+
                     $this->walletService->transferTournamentRegistrationFee(
                         payer: User::query()->findOrFail((int) $player->user_id),
                         recipient: User::query()->findOrFail((int) $tournament->organizer_user_id),
@@ -321,6 +325,7 @@ class TournamentPlayerController extends Controller
                         sourceType: TournamentPlayer::class,
                         sourceId: $player->id,
                         notes: $notes,
+                        initiatingProfileId: $initiatingProfileId,
                     );
                 }
             }

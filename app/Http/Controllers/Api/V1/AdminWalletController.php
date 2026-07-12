@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\AdjustWalletBalanceRequest;
 use App\Http\Requests\Api\V1\ApproveWalletWithdrawalRequest;
 use App\Http\Requests\Api\V1\IndexAdminWalletTransactionsRequest;
 use App\Http\Requests\Api\V1\IndexWalletTopUpsRequest;
@@ -12,8 +13,10 @@ use App\Http\Requests\Api\V1\UpdateWalletSettingsRequest;
 use App\Http\Resources\Api\V1\WalletTopUpResource;
 use App\Http\Resources\Api\V1\WalletTransactionResource;
 use App\Http\Resources\Api\V1\WalletWithdrawalRequestResource;
+use App\Models\User;
 use App\Models\WalletTopUp;
 use App\Models\WalletWithdrawalRequest;
+use App\Services\Wallet\WalletMoney;
 use App\Services\Wallet\WalletService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -107,6 +110,24 @@ class AdminWalletController extends Controller
                 $actor,
                 $withdrawal,
                 $request->validated()
+            )
+        );
+    }
+
+    public function adjustBalance(AdjustWalletBalanceRequest $request, User $user): WalletTransactionResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+
+        $validated = $request->validated();
+
+        return new WalletTransactionResource(
+            $this->walletService->adjustBalance(
+                $actor,
+                $user,
+                WalletMoney::decimalToMinor($validated['amount_bz']),
+                $validated['direction'],
+                $validated['reason']
             )
         );
     }

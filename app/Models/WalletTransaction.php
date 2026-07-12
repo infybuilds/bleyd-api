@@ -27,6 +27,9 @@ class WalletTransaction extends Model
 
     public const CATEGORY_WITHDRAWAL_REFUND = 'withdrawal_refund';
 
+    // PRD-30: admin manually credits/debits a player's wallet (comps, corrections, promos).
+    public const CATEGORY_MANUAL_ADJUSTMENT = 'manual_adjustment';
+
     protected $fillable = [
         'wallet_id',
         'user_id',

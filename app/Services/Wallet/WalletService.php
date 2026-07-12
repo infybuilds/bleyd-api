@@ -10,6 +10,7 @@ use App\Models\WalletTopUp;
 use App\Models\WalletTransaction;
 use App\Models\WalletWithdrawalRequest;
 use App\Notifications\WalletWithdrawalProcessedNotification;
+use App\Services\Audit\AuditLogger;
 use App\Services\PayMongo\PayMongoService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\Response;
@@ -24,7 +25,8 @@ class WalletService
     private const DEFAULT_MINIMUM_TOP_UP_PHP = '50.00';
 
     public function __construct(
-        private readonly PayMongoService $payMongoService
+        private readonly PayMongoService $payMongoService,
+        private readonly AuditLogger $auditLogger
     ) {}
 
     /**
@@ -202,6 +204,81 @@ class WalletService
             'reference' => $this->reference('BLEYDPH'),
             'notes' => $notes ?? 'Tournament creation fee.',
         ]);
+    }
+
+    public const ADJUSTMENT_CREDIT = 'credit';
+
+    public const ADJUSTMENT_DEBIT = 'debit';
+
+    /**
+     * PRD-30: an admin manually credits or debits a player's wallet (comps, error corrections,
+     * promos, support). Reuses the locked-wallet pattern; the balance change, the ledger row, and
+     * the audit entry commit or roll back together.
+     */
+    public function adjustBalance(
+        User $admin,
+        User $target,
+        int $amountMinor,
+        string $direction,
+        string $reason
+    ): WalletTransaction {
+        $this->ensureAdmin($admin);
+
+        if (! in_array($direction, [self::ADJUSTMENT_CREDIT, self::ADJUSTMENT_DEBIT], true)) {
+            throw ValidationException::withMessages([
+                'direction' => ['Adjustment direction must be credit or debit.'],
+            ]);
+        }
+
+        if ($amountMinor <= 0) {
+            throw ValidationException::withMessages([
+                'amount_bz' => ['Adjustment amount must be greater than zero.'],
+            ]);
+        }
+
+        return DB::transaction(function () use ($admin, $target, $amountMinor, $direction, $reason): WalletTransaction {
+            $wallet = $this->walletFor($target);
+            $lockedWallet = Wallet::query()->whereKey($wallet->id)->lockForUpdate()->firstOrFail();
+
+            $before = $lockedWallet->balance_bz_minor;
+            $isCredit = $direction === self::ADJUSTMENT_CREDIT;
+
+            if (! $isCredit && $before < $amountMinor) {
+                throw ValidationException::withMessages([
+                    'amount_bz' => ['The wallet balance is insufficient for this removal.'],
+                ]);
+            }
+
+            $after = $isCredit ? $before + $amountMinor : $before - $amountMinor;
+
+            $lockedWallet->balance_bz_minor = $after;
+            $lockedWallet->save();
+
+            $reference = $this->reference('ADJ');
+
+            $transaction = WalletTransaction::query()->create([
+                'wallet_id' => $lockedWallet->id,
+                'user_id' => $target->id,
+                'actor_user_id' => $admin->id,
+                'type' => $isCredit ? WalletTransaction::TYPE_CREDIT : WalletTransaction::TYPE_DEBIT,
+                'category' => WalletTransaction::CATEGORY_MANUAL_ADJUSTMENT,
+                'amount_bz_minor' => $amountMinor,
+                'balance_before_bz_minor' => $before,
+                'balance_after_bz_minor' => $after,
+                'reference' => $reference,
+                'notes' => $reason,
+            ]);
+
+            $this->auditLogger->record($admin, 'wallet.adjust', $target, [
+                'direction' => $direction,
+                'amount_bz_minor' => $amountMinor,
+                'reference' => $reference,
+                'reason' => $reason,
+                'balance_after_bz_minor' => $after,
+            ]);
+
+            return $transaction;
+        });
     }
 
     /**

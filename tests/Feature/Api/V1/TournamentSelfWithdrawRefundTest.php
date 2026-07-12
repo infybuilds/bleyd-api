@@ -14,8 +14,8 @@ use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 /**
- * PRD-14 (Option A, Wave 0 decision): a player can directly self-withdraw before start and
- * before check-in, and a paid entry is auto-refunded (PRD-13).
+ * PRD-28 (supersedes PRD-14 Option A): a player self-exits by REQUESTING withdrawal; the
+ * organizer approves (removes + refunds via PRD-13) or declines. Instant self-delete is gone.
  */
 class TournamentSelfWithdrawRefundTest extends TestCase
 {
@@ -84,13 +84,40 @@ class TournamentSelfWithdrawRefundTest extends TestCase
         return [$tournament, $player, $seat];
     }
 
-    public function test_player_self_withdraw_auto_refunds_the_fee(): void
+    public function test_requesting_withdrawal_does_not_remove_or_refund(): void
+    {
+        [$tournament, $player, $seat] = $this->chargedPendingSelfPlayer();
+
+        Sanctum::actingAs($player);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/withdrawal-request", [
+            'reason' => 'Cannot attend anymore.',
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.withdrawal_status', 'requested');
+
+        // Still registered, still charged — no refund yet.
+        $this->assertDatabaseHas('tournament_players', [
+            'id' => $seat->id,
+            'withdrawal_status' => 'requested',
+        ]);
+        $this->assertSame(15000, (int) $player->wallet()->first()->balance_bz_minor);
+        $this->assertDatabaseMissing('wallet_transactions', [
+            'source_id' => $seat->id,
+            'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND,
+        ]);
+    }
+
+    public function test_organizer_approval_removes_and_refunds(): void
     {
         [$tournament, $player, $seat] = $this->chargedPendingSelfPlayer();
         $organizer = User::query()->find($tournament->organizer_user_id);
 
         Sanctum::actingAs($player);
-        $this->deleteJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}")
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/withdrawal-request")
+            ->assertOk();
+
+        Sanctum::actingAs($organizer);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/withdrawal-request/approve")
             ->assertNoContent();
 
         // Removed and refunded to the player; clawed back from the organizer.
@@ -105,18 +132,70 @@ class TournamentSelfWithdrawRefundTest extends TestCase
         ]);
     }
 
-    public function test_checked_in_player_cannot_self_withdraw(): void
+    public function test_player_can_cancel_a_pending_withdrawal_request(): void
+    {
+        [$tournament, $player, $seat] = $this->chargedPendingSelfPlayer();
+
+        Sanctum::actingAs($player);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/withdrawal-request")->assertOk();
+        $this->deleteJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/withdrawal-request")
+            ->assertOk()
+            ->assertJsonPath('data.withdrawal_status', 'none');
+
+        $this->assertDatabaseHas('tournament_players', ['id' => $seat->id, 'withdrawal_status' => 'none']);
+    }
+
+    public function test_organizer_can_decline_a_withdrawal_request(): void
+    {
+        [$tournament, $player, $seat] = $this->chargedPendingSelfPlayer();
+        $organizer = User::query()->find($tournament->organizer_user_id);
+
+        Sanctum::actingAs($player);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/withdrawal-request")->assertOk();
+
+        Sanctum::actingAs($organizer);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/withdrawal-request/decline")
+            ->assertOk()
+            ->assertJsonPath('data.withdrawal_status', 'declined');
+
+        // Player stays registered and charged.
+        $this->assertDatabaseHas('tournament_players', ['id' => $seat->id, 'withdrawal_status' => 'declined']);
+        $this->assertSame(15000, (int) $player->wallet()->first()->balance_bz_minor);
+    }
+
+    public function test_player_cannot_directly_delete_own_entry(): void
+    {
+        [$tournament, $player, $seat] = $this->chargedPendingSelfPlayer();
+
+        Sanctum::actingAs($player);
+        $this->deleteJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}")
+            ->assertForbidden();
+
+        $this->assertDatabaseHas('tournament_players', ['id' => $seat->id]);
+    }
+
+    public function test_player_cannot_approve_their_own_withdrawal(): void
+    {
+        [$tournament, $player, $seat] = $this->chargedPendingSelfPlayer();
+
+        Sanctum::actingAs($player);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/withdrawal-request")->assertOk();
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/withdrawal-request/approve")
+            ->assertForbidden();
+
+        $this->assertDatabaseHas('tournament_players', ['id' => $seat->id]);
+    }
+
+    public function test_checked_in_player_cannot_request_withdrawal(): void
     {
         [$tournament, $player, $seat] = $this->chargedPendingSelfPlayer();
         $seat->update(['checked_in_at' => now(), 'status' => 'active']);
 
         Sanctum::actingAs($player);
-        $this->deleteJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}")
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/withdrawal-request")
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['checked_in_at']);
 
-        // No refund, still registered.
-        $this->assertDatabaseHas('tournament_players', ['id' => $seat->id]);
-        $this->assertSame(15000, (int) $player->wallet()->first()->balance_bz_minor);
+        $this->assertDatabaseHas('tournament_players', ['id' => $seat->id, 'withdrawal_status' => 'none']);
     }
 }

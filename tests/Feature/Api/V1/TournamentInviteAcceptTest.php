@@ -112,13 +112,20 @@ class TournamentInviteAcceptTest extends TestCase
         $this->assertDatabaseHas('tournament_players', ['id' => $playerId, 'status' => 'pending']);
     }
 
-    public function test_invited_user_can_decline_via_self_withdraw_without_charge(): void
+    public function test_invited_user_declines_via_withdrawal_request_then_approval_without_charge(): void
     {
+        // PRD-28: self-exit (including declining an unpaid invite) routes through request → approval.
+        // Nothing was charged, so approval simply removes the entry with no wallet movement.
         [$tournament, $organizer, $inviteeProfile, $invitee] = $this->invitedScenario();
         $playerId = $this->organizerInvites($tournament, $organizer, $inviteeProfile);
 
         Sanctum::actingAs($invitee);
-        $this->deleteJson("/api/v1/tournaments/{$tournament->id}/players/{$playerId}")
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$playerId}/withdrawal-request")
+            ->assertOk()
+            ->assertJsonPath('data.withdrawal_status', 'requested');
+
+        Sanctum::actingAs($organizer);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$playerId}/withdrawal-request/approve")
             ->assertNoContent();
 
         $this->assertDatabaseMissing('tournament_players', ['id' => $playerId]);

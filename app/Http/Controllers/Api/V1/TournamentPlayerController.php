@@ -124,28 +124,158 @@ class TournamentPlayerController extends Controller
     {
         $actor = $request->user();
         abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
-        $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
 
-        $isOrganizer = (int) $actor->id === (int) $tournament->organizer_user_id;
+        // PRD-28: direct removal is organizer-only. Players self-exit via the withdrawal-request
+        // flow (POST .../withdrawal-request → organizer approval), not an instant delete+refund.
+        abort_if(
+            (int) $actor->id !== (int) $tournament->organizer_user_id,
+            Response::HTTP_FORBIDDEN,
+            'Players withdraw by requesting approval; only the organizer can remove an entry directly.'
+        );
 
-        if (! $isOrganizer) {
-            abort_if(
-                (int) $activeProfile->id !== (int) $player->player_profile_id,
-                Response::HTTP_FORBIDDEN,
-                'Only organizers or the registered player can remove this tournament entry.'
-            );
+        $this->removeAndRefund($tournament, $player);
 
-            $this->tournamentParticipationGateService->ensureSelfWithdrawAllowed($tournament, $player);
-        }
+        return response()->noContent();
+    }
 
+    /**
+     * Remove a tournament entry and refund a charged registration in one transaction (PRD-13).
+     * Shared by organizer direct removal (destroy) and approved self-withdrawal (PRD-28).
+     */
+    private function removeAndRefund(Tournament $tournament, TournamentPlayer $player): void
+    {
         DB::transaction(function () use ($tournament, $player): void {
             $this->refundTournamentRegistrationFeeIfCharged($tournament, $player);
             $player->delete();
         });
+    }
+
+    /**
+     * PRD-28: a player requests to withdraw from their own entry. Creates a pending request
+     * (no removal, no refund) that the organizer must approve. Idempotent while already requested.
+     */
+    public function requestWithdrawal(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+        $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+
+        abort_if(
+            (int) $activeProfile->id !== (int) $player->player_profile_id,
+            Response::HTTP_FORBIDDEN,
+            'You can only request withdrawal for your own tournament entry.'
+        );
+
+        $validated = $request->validate(['reason' => ['nullable', 'string', 'max:500']]);
+
+        if ($player->withdrawal_status !== TournamentPlayer::WITHDRAWAL_REQUESTED) {
+            $this->tournamentParticipationGateService->ensureSelfWithdrawAllowed($tournament, $player);
+
+            $player->withdrawal_status = TournamentPlayer::WITHDRAWAL_REQUESTED;
+            $player->withdrawal_requested_at = now();
+            $player->withdrawal_reason = $validated['reason'] ?? null;
+            $player->withdrawal_reviewed_by = null;
+            $player->withdrawal_reviewed_at = null;
+            $player->save();
+        }
+
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+        return new TournamentPlayerResource($player);
+    }
+
+    /**
+     * PRD-28: a player cancels their own still-pending withdrawal request.
+     */
+    public function cancelWithdrawalRequest(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+        $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+
+        abort_if(
+            (int) $activeProfile->id !== (int) $player->player_profile_id,
+            Response::HTTP_FORBIDDEN,
+            'You can only cancel your own withdrawal request.'
+        );
+
+        if ($player->withdrawal_status === TournamentPlayer::WITHDRAWAL_REQUESTED) {
+            $player->withdrawal_status = TournamentPlayer::WITHDRAWAL_NONE;
+            $player->withdrawal_requested_at = null;
+            $player->withdrawal_reason = null;
+            $player->save();
+        }
+
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+        return new TournamentPlayerResource($player);
+    }
+
+    /**
+     * PRD-28: the tournament organizer approves a pending withdrawal — removes the player and
+     * refunds a charged registration (reuses the PRD-13 path). Only before the tournament starts.
+     */
+    public function approveWithdrawal(Request $request, Tournament $tournament, TournamentPlayer $player): Response
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+        abort_if(
+            (int) $actor->id !== (int) $tournament->organizer_user_id,
+            Response::HTTP_FORBIDDEN,
+            'Only the tournament organizer can approve a withdrawal request.'
+        );
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+
+        if ($player->withdrawal_status !== TournamentPlayer::WITHDRAWAL_REQUESTED) {
+            throw ValidationException::withMessages([
+                'withdrawal_status' => ['Only a pending withdrawal request can be approved.'],
+            ]);
+        }
+
+        // Refund only pre-start / pre-check-in (consistent with the self-withdraw window).
+        $this->tournamentParticipationGateService->ensureSelfWithdrawAllowed($tournament, $player);
+
+        $this->removeAndRefund($tournament, $player);
 
         return response()->noContent();
+    }
+
+    /**
+     * PRD-28: the tournament organizer declines a pending withdrawal — the player stays active.
+     */
+    public function declineWithdrawal(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+        abort_if(
+            (int) $actor->id !== (int) $tournament->organizer_user_id,
+            Response::HTTP_FORBIDDEN,
+            'Only the tournament organizer can decline a withdrawal request.'
+        );
+
+        $player = $this->resolveTournamentPlayer($tournament, $player);
+
+        if ($player->withdrawal_status !== TournamentPlayer::WITHDRAWAL_REQUESTED) {
+            throw ValidationException::withMessages([
+                'withdrawal_status' => ['Only a pending withdrawal request can be declined.'],
+            ]);
+        }
+
+        $player->withdrawal_status = TournamentPlayer::WITHDRAWAL_DECLINED;
+        $player->withdrawal_reviewed_by = $actor->id;
+        $player->withdrawal_reviewed_at = now();
+        $player->save();
+
+        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+        return new TournamentPlayerResource($player);
     }
 
     /**

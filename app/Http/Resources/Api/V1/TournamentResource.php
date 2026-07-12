@@ -137,6 +137,8 @@ class TournamentResource extends JsonResource
                     'id' => $this->viewerPlayer->id,
                     'status' => $this->viewerPlayer->status,
                     'checked_in_at' => $this->viewerPlayer->checked_in_at,
+                    // PRD-28: let the viewer see their own withdrawal-request state.
+                    'withdrawal_status' => $this->viewerPlayer->withdrawal_status ?? 'none',
                 ];
             }),
             'organizer_user' => $this->whenLoaded('organizerUser', function (): ?array {

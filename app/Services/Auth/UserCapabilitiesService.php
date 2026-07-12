@@ -211,6 +211,20 @@ class UserCapabilitiesService
     }
 
     /**
+     * PRD-36: admins and moderators can supervise (view + manage) any tournament they do not own.
+     * Money-moving actions (refund, paid-player removal, withdrawal approve/decline) stay owner-only
+     * and are NOT granted by this capability.
+     */
+    public function canSuperviseTournaments(User $user, ?PlayerProfile $activeProfile = null): bool
+    {
+        if ($activeProfile?->kind === 'child') {
+            return false;
+        }
+
+        return $user->hasAnyRole(['admin', 'moderator']);
+    }
+
+    /**
      * @return array<string, bool|int|null>
      */
     public function toArray(User $user, ?PlayerProfile $activeProfile = null): array
@@ -231,6 +245,7 @@ class UserCapabilitiesService
                 'pending_additional_child_slot_request_id' => null,
                 'child_profile_slot_limit' => 0,
                 'can_review_parent_requests' => false,
+                'can_supervise_tournaments' => false,
                 'is_parent' => false,
                 'can_view_children' => false,
                 'free_tournament_creations_remaining' => 0,
@@ -281,6 +296,7 @@ class UserCapabilitiesService
             'pending_additional_child_slot_request_id' => $pendingAdditionalChildSlotRequest?->id,
             'child_profile_slot_limit' => $childProfileSlotLimit,
             'can_review_parent_requests' => $this->canReviewParentRequests($user, $activeProfile),
+            'can_supervise_tournaments' => $this->canSuperviseTournaments($user, $activeProfile),
             'is_parent' => $isParent,
             'can_view_children' => $canUseChildProfileFeatures && $isParent,
             'free_tournament_creations_remaining' => $this->freeTournamentCreationsRemainingFor($user),

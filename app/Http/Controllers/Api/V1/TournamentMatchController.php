@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Http\Controllers\Concerns\AuthorizesTournamentManagement;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\ReportTournamentMatchResultRequest;
 use App\Http\Requests\Api\V1\UpdateTournamentMatchRequest;
@@ -16,9 +17,9 @@ use Illuminate\Validation\ValidationException;
 
 class TournamentMatchController extends Controller
 {
-    public function __construct(private readonly ReportTournamentMatchResultService $reportService)
-    {
-    }
+    use AuthorizesTournamentManagement;
+
+    public function __construct(private readonly ReportTournamentMatchResultService $reportService) {}
 
     public function index(Request $request, Tournament $tournament): AnonymousResourceCollection
     {
@@ -79,7 +80,9 @@ class TournamentMatchController extends Controller
         Tournament $tournament,
         TournamentMatch $match
     ): TournamentMatchResource {
-        $this->ensureOrganizer($request, $tournament);
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.match_update', [
+            'match_id' => (int) $match->id,
+        ]);
 
         $match = $this->resolveMatch($tournament, $match);
 
@@ -147,7 +150,9 @@ class TournamentMatchController extends Controller
         Tournament $tournament,
         TournamentMatch $match
     ): TournamentMatchResource {
-        $this->ensureOrganizer($request, $tournament);
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.match_report_result', [
+            'match_id' => (int) $match->id,
+        ]);
 
         $match = $this->resolveMatch($tournament, $match);
         $reported = $this->reportService->handle($tournament, $match, $request->validated());
@@ -160,14 +165,6 @@ class TournamentMatchController extends Controller
         abort_if((int) $match->tournament_id !== (int) $tournament->id, Response::HTTP_NOT_FOUND);
 
         return $match;
-    }
-
-    private function ensureOrganizer(Request $request, Tournament $tournament): void
-    {
-        $user = $request->user();
-
-        abort_if(! $user, Response::HTTP_UNAUTHORIZED);
-        abort_if((int) $user->id !== (int) $tournament->organizer_user_id, Response::HTTP_FORBIDDEN);
     }
 
     private function assertMatchStatusTransitionAllowed(string $current, string $next): void

@@ -22,6 +22,11 @@ class WalletTransaction extends Model
 
     public const CATEGORY_TOURNAMENT_REGISTRATION_REFUND = 'tournament_registration_refund';
 
+    // PRD-38: withdrawal funds are held (debited) on request; refunded if the request is declined.
+    public const CATEGORY_WITHDRAWAL_HOLD = 'withdrawal_hold';
+
+    public const CATEGORY_WITHDRAWAL_REFUND = 'withdrawal_refund';
+
     protected $fillable = [
         'wallet_id',
         'user_id',

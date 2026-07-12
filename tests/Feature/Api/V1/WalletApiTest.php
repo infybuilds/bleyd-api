@@ -152,10 +152,23 @@ class WalletApiTest extends TestCase
             'status' => WalletWithdrawalRequest::STATUS_PENDING,
         ]);
 
+        // PRD-38: the funds are held (debited) immediately on request.
+        $this->assertDatabaseHas('wallets', [
+            'id' => $wallet->id,
+            'balance_bz_minor' => 90000,
+        ]);
+        $this->assertDatabaseHas('wallet_transactions', [
+            'wallet_id' => $wallet->id,
+            'type' => WalletTransaction::TYPE_DEBIT,
+            'category' => WalletTransaction::CATEGORY_WITHDRAWAL_HOLD,
+            'amount_bz_minor' => 10000,
+            'balance_before_bz_minor' => 100000,
+            'balance_after_bz_minor' => 90000,
+        ]);
+
         $this->getJson('/api/v1/wallet')
             ->assertOk()
-            ->assertJsonPath('data.balance_bz', '1000.00')
-            ->assertJsonPath('data.reserved_bz', '100.00')
+            ->assertJsonPath('data.balance_bz', '900.00')
             ->assertJsonPath('data.available_bz', '900.00');
     }
 
@@ -169,20 +182,22 @@ class WalletApiTest extends TestCase
             'user_id' => $player->id,
             'balance_bz_minor' => 10000,
         ]);
-        WalletWithdrawalRequest::query()->create([
-            'user_id' => $player->id,
-            'wallet_id' => $wallet->id,
-            'amount_bz_minor' => 8000,
-            'fee_rate_percent' => 0,
-            'fee_bz_minor' => 0,
-            'net_bz_minor' => 8000,
-            'gcash_account_name' => 'Juan Dela Cruz',
-            'gcash_mobile_number' => '09171234567',
-            'status' => WalletWithdrawalRequest::STATUS_PENDING,
-        ]);
 
         Sanctum::actingAs($player);
 
+        // PRD-38: first request holds 80.00, dropping the real balance to 20.00.
+        $this->postJson('/api/v1/wallet/withdrawals', [
+            'amount_bz' => '80.00',
+            'gcash_account_name' => 'Juan Dela Cruz',
+            'gcash_mobile_number' => '09171234567',
+        ])->assertCreated();
+
+        $this->assertDatabaseHas('wallets', [
+            'id' => $wallet->id,
+            'balance_bz_minor' => 2000,
+        ]);
+
+        // A second request for 30.00 now exceeds the remaining held-down balance.
         $this->postJson('/api/v1/wallet/withdrawals', [
             'amount_bz' => '30.00',
             'gcash_account_name' => 'Juan Dela Cruz',

@@ -1,11 +1,17 @@
 {
     "mcpServers": {
-        "laravel-boost": {
-            "command": "php",
-            "args": [
-                "artisan",
-                "boost:mcp"
-            ]
-        }
+    "laravel-boost": {
+      "command": "php",
+      "args": [
+        "artisan",
+        "boost:mcp"
+      ]
+    },
+    "mycli": {
+      "command": "php",
+      "args": [
+        "../scripts/mysql-mcp.php"
+      ]
     }
+  }
 }

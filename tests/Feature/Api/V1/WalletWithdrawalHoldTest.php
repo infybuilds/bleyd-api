@@ -122,6 +122,67 @@ class WalletWithdrawalHoldTest extends TestCase
             ->count());
     }
 
+    public function test_approval_succeeds_without_sender_name_or_mobile_when_reference_present(): void
+    {
+        // PRD-39: sender name/mobile are optional; only the GCash reference (+ receipt) are required.
+        $this->seed(RbacSeeder::class);
+        $this->seedZeroFee();
+        Notification::fake();
+        Storage::fake('local');
+
+        [$player] = $this->playerWithBalance(50000);
+        $withdrawal = $this->requestWithdrawal($player, '125.00');
+
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+        Sanctum::actingAs($admin);
+
+        $this->post("/api/v1/admin/wallet/withdrawals/{$withdrawal->id}/approve", [
+            'payout_reference' => 'GCASH-999',
+            'admin_notes' => 'Sent via GCash.',
+            'payout_receipt' => $this->realPngUpload(),
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.status', WalletWithdrawalRequest::STATUS_APPROVED)
+            ->assertJsonPath('data.payout_reference', 'GCASH-999')
+            ->assertJsonPath('data.payout_sender_name', null)
+            ->assertJsonPath('data.payout_sender_mobile', null);
+
+        $this->assertDatabaseHas('wallet_withdrawal_requests', [
+            'id' => $withdrawal->id,
+            'status' => WalletWithdrawalRequest::STATUS_APPROVED,
+            'payout_reference' => 'GCASH-999',
+            'payout_sender_name' => null,
+            'payout_sender_mobile' => null,
+        ]);
+    }
+
+    public function test_approval_requires_the_payout_reference(): void
+    {
+        // PRD-39: the GCash reference is now the required identifier.
+        $this->seed(RbacSeeder::class);
+        $this->seedZeroFee();
+        Notification::fake();
+        Storage::fake('local');
+
+        [$player] = $this->playerWithBalance(50000);
+        $withdrawal = $this->requestWithdrawal($player, '125.00');
+
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+        Sanctum::actingAs($admin);
+
+        // Include a valid receipt so the only missing required field is the reference.
+        $this->post("/api/v1/admin/wallet/withdrawals/{$withdrawal->id}/approve", [
+            'payout_sender_name' => 'Bleyd PH',
+            'payout_sender_mobile' => '+639171234567',
+            'admin_notes' => 'Sent via GCash.',
+            'payout_receipt' => $this->realPngUpload(),
+        ], ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['payout_reference']);
+    }
+
     public function test_rejecting_a_held_withdrawal_refunds_the_balance(): void
     {
         $this->seed(RbacSeeder::class);

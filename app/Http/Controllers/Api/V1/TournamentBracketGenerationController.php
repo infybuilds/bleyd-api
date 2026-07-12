@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Http\Controllers\Concerns\AuthorizesTournamentManagement;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\UpdateSwissRoundsRequest;
 use App\Http\Resources\Api\V1\TournamentMatchResource;
@@ -19,6 +20,8 @@ use Illuminate\Http\Response;
 
 class TournamentBracketGenerationController extends Controller
 {
+    use AuthorizesTournamentManagement;
+
     public function __construct(
         private readonly GenerateSwissRoundService $generateSwissRoundService,
         private readonly GenerateDoubleStageFinalsService $generateDoubleStageFinalsService,
@@ -29,7 +32,7 @@ class TournamentBracketGenerationController extends Controller
 
     public function start(Request $request, Tournament $tournament): JsonResponse
     {
-        $this->ensureOrganizer($request, $tournament);
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.start');
 
         $generated = $this->startTournamentService->handle($tournament);
 
@@ -45,7 +48,7 @@ class TournamentBracketGenerationController extends Controller
 
     public function generateSwissNextRound(Request $request, Tournament $tournament): JsonResponse
     {
-        $this->ensureOrganizer($request, $tournament);
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.swiss_generate_round');
 
         $generated = $this->generateSwissRoundService->handle($tournament);
 
@@ -62,7 +65,9 @@ class TournamentBracketGenerationController extends Controller
         UpdateSwissRoundsRequest $request,
         Tournament $tournament
     ): TournamentResource {
-        $this->ensureOrganizer($request, $tournament);
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.swiss_update_rounds', [
+            'total_rounds' => (int) $request->integer('total_rounds'),
+        ]);
 
         $updatedTournament = $this->updateTournamentSwissRoundsService->handle(
             tournament: $tournament,
@@ -74,7 +79,7 @@ class TournamentBracketGenerationController extends Controller
 
     public function generateDoubleStageFinals(Request $request, Tournament $tournament): JsonResponse
     {
-        $this->ensureOrganizer($request, $tournament);
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.double_stage_generate_finals');
 
         $generated = $this->generateDoubleStageFinalsService->handle($tournament);
 
@@ -89,18 +94,10 @@ class TournamentBracketGenerationController extends Controller
 
     public function end(Request $request, Tournament $tournament): TournamentResource
     {
-        $this->ensureOrganizer($request, $tournament);
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.end');
 
         $completed = $this->completeTournamentService->handle($tournament);
 
         return new TournamentResource($completed);
-    }
-
-    private function ensureOrganizer(Request $request, Tournament $tournament): void
-    {
-        $user = $request->user();
-
-        abort_if(! $user, Response::HTTP_UNAUTHORIZED);
-        abort_if((int) $user->id !== (int) $tournament->organizer_user_id, Response::HTTP_FORBIDDEN);
     }
 }

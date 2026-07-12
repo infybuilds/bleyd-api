@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Http\Controllers\Concerns\AuthorizesTournamentManagement;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\StoreTournamentPlayerRequest;
 use App\Http\Requests\Api\V1\UpdateTournamentPlayerRequest;
@@ -24,6 +25,8 @@ use Illuminate\Validation\ValidationException;
 
 class TournamentPlayerController extends Controller
 {
+    use AuthorizesTournamentManagement;
+
     public function __construct(
         private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
         private readonly RegisterTournamentPlayerService $registerTournamentPlayerService,
@@ -93,11 +96,9 @@ class TournamentPlayerController extends Controller
         Tournament $tournament,
         TournamentPlayer $player
     ): TournamentPlayerResource {
-        $actor = $request->user();
-        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
-
-        $isOrganizer = (int) $actor->id === (int) $tournament->organizer_user_id;
-        abort_if(! $isOrganizer, Response::HTTP_FORBIDDEN, 'Only organizers can update tournament players.');
+        $actor = $this->authorizeTournamentManagement($request, $tournament, 'tournament.player_update', [
+            'player_id' => (int) $player->id,
+        ]);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
 
@@ -384,13 +385,9 @@ class TournamentPlayerController extends Controller
      */
     public function approve(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
     {
-        $actor = $request->user();
-        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
-        abort_if(
-            (int) $actor->id !== (int) $tournament->organizer_user_id,
-            Response::HTTP_FORBIDDEN,
-            'Only organizers can approve tournament players.'
-        );
+        $actor = $this->authorizeTournamentManagement($request, $tournament, 'tournament.player_approve', [
+            'player_id' => (int) $player->id,
+        ]);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
 
@@ -499,13 +496,9 @@ class TournamentPlayerController extends Controller
      */
     public function decline(Request $request, Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
     {
-        $actor = $request->user();
-        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
-        abort_if(
-            (int) $actor->id !== (int) $tournament->organizer_user_id,
-            Response::HTTP_FORBIDDEN,
-            'Only organizers can decline tournament players.'
-        );
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.player_decline', [
+            'player_id' => (int) $player->id,
+        ]);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
 
@@ -524,11 +517,7 @@ class TournamentPlayerController extends Controller
 
     public function reassignSeeds(Request $request, Tournament $tournament): AnonymousResourceCollection
     {
-        $actor = $request->user();
-        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
-
-        $isOrganizer = (int) $actor->id === (int) $tournament->organizer_user_id;
-        abort_if(! $isOrganizer, Response::HTTP_FORBIDDEN, 'Only organizers can reassign player seeds.');
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.reassign_seeds');
 
         $randomize = filter_var($request->input('randomize', false), FILTER_VALIDATE_BOOLEAN);
 

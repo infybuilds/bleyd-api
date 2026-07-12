@@ -97,11 +97,11 @@ class AdminUsersDirectoryTest extends TestCase
 
     public function test_suspended_filter_isolates_suspended_users(): void
     {
-        $this->actingAsAdmin();
+        $admin = $this->actingAsAdmin();
 
         $suspended = User::factory()->create();
         $suspended->assignRole('player');
-        app(AdminUserSuspensionService::class)->suspend($suspended, 'permanent', 'test');
+        app(AdminUserSuspensionService::class)->suspend($admin, $suspended, 'permanent', 'test');
 
         $active = User::factory()->create();
         $active->assignRole('player');

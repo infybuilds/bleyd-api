@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\V1\AdminSponsorController;
 use App\Http\Controllers\Api\V1\AdminUserActivityController;
 use App\Http\Controllers\Api\V1\AdminUserController;
 use App\Http\Controllers\Api\V1\AdminWalletController;
+use App\Http\Controllers\Api\V1\AuditLogController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\AuthSummaryController;
 use App\Http\Controllers\Api\V1\BattleController;
@@ -147,6 +148,7 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/users/{user}/payments', [AdminUserActivityController::class, 'payments']);
             Route::get('/admin/users/{user}/battles', [AdminUserActivityController::class, 'battles']);
             Route::get('/admin/users/{user}/tournaments', [AdminUserActivityController::class, 'tournaments']);
+            Route::get('/admin/audit-logs', [AuditLogController::class, 'index']);
             Route::get('/admin/wallet/overview', [AdminWalletController::class, 'overview']);
             Route::get('/admin/wallet/transactions', [AdminWalletController::class, 'transactions']);
             Route::get('/admin/wallet/top-ups', [AdminWalletController::class, 'topUps']);

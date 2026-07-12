@@ -10,6 +10,7 @@ use App\Http\Resources\Api\V1\AdminUserRestrictionResource;
 use App\Models\User;
 use App\Services\Admin\AdminUserSuspensionService;
 use Illuminate\Contracts\Database\Eloquent\Builder;
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 
 class AdminUserController extends Controller
@@ -83,6 +84,7 @@ class AdminUserController extends Controller
         $validated = $request->validated();
 
         $updated = $this->suspensionService->suspend(
+            $request->user(),
             $user,
             (string) $validated['duration'],
             $validated['reason'] ?? null
@@ -92,9 +94,9 @@ class AdminUserController extends Controller
             ->additional(['message' => 'Account restricted.']);
     }
 
-    public function unsuspend(User $user): AdminUserRestrictionResource
+    public function unsuspend(Request $request, User $user): AdminUserRestrictionResource
     {
-        $updated = $this->suspensionService->unsuspend($user);
+        $updated = $this->suspensionService->unsuspend($request->user(), $user);
 
         return (new AdminUserRestrictionResource($updated))
             ->additional(['message' => 'Account restriction lifted.']);

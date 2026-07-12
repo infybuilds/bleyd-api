@@ -10,7 +10,9 @@ use App\Models\Battle;
 use App\Models\TournamentPlayer;
 use App\Models\User;
 use App\Models\WalletTransaction;
+use App\Services\Wallet\WalletMoney;
 use App\Services\Wallet\WalletService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 
@@ -23,6 +25,22 @@ class AdminUserActivityController extends Controller
     public function __construct(
         private readonly WalletService $walletService,
     ) {}
+
+    /**
+     * PRD-35: the player's wallet balance for admin support. Post-PRD-38 a pending withdrawal is
+     * already debited (held), so the balance is spendable as-is; `reserved_bz` is the on-hold
+     * total shown for context, not an amount still sitting inside the balance.
+     */
+    public function wallet(Request $request, User $user): JsonResponse
+    {
+        return response()->json([
+            'data' => [
+                'balance_bz' => WalletMoney::minorToDecimal($this->walletService->walletFor($user)->balance_bz_minor),
+                'available_bz' => WalletMoney::minorToDecimal($this->walletService->availableBalanceMinorFor($user)),
+                'reserved_bz' => WalletMoney::minorToDecimal($this->walletService->reservedWithdrawalMinorFor($user)),
+            ],
+        ]);
+    }
 
     public function payments(Request $request, User $user): AnonymousResourceCollection
     {

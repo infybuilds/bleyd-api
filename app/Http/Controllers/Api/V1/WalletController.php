@@ -36,6 +36,8 @@ class WalletController extends Controller
         $wallet->reserved_bz_minor = $this->walletService->reservedWithdrawalMinorFor($actor);
         $wallet->minimum_top_up_php_minor = $this->walletService->minimumTopUpPhpMinor();
         $wallet->minimum_withdrawal_bz_minor = $this->walletService->minimumWithdrawalBzMinor();
+        // PRD-40: expose the processing-fee rate so the player can preview the net payout.
+        $wallet->withdrawal_fee_rate_percent = $this->walletService->withdrawalFeeRatePercent();
 
         return new WalletResource($wallet);
     }

@@ -24,6 +24,7 @@ class WalletResource extends JsonResource
             'reserved_bz' => WalletMoney::minorToDecimal($reservedMinor),
             'minimum_top_up_php' => WalletMoney::minorToDecimal((int) ($this->minimum_top_up_php_minor ?? 0)),
             'minimum_withdrawal_bz' => WalletMoney::minorToDecimal((int) ($this->minimum_withdrawal_bz_minor ?? 0)),
+            'withdrawal_fee_rate_percent' => number_format((float) ($this->withdrawal_fee_rate_percent ?? 0), 4, '.', ''),
             'currency' => 'BZ',
             'conversion_rate' => [
                 'php' => '1.00',

@@ -8,8 +8,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class WalletWithdrawalRequest extends Model
 {
     public const STATUS_PENDING = 'pending';
+
     public const STATUS_APPROVED = 'approved';
+
     public const STATUS_REJECTED = 'rejected';
+
     public const STATUS_CANCELLED = 'cancelled';
 
     protected $fillable = [
@@ -19,8 +22,9 @@ class WalletWithdrawalRequest extends Model
         'fee_rate_percent',
         'fee_bz_minor',
         'net_bz_minor',
-        'gcash_account_name',
-        'gcash_mobile_number',
+        'bank_name',
+        'account_name',
+        'account_number',
         'user_notes',
         'admin_notes',
         'status',

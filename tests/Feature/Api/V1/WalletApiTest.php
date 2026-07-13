@@ -132,8 +132,9 @@ class WalletApiTest extends TestCase
 
         $this->postJson('/api/v1/wallet/withdrawals', [
             'amount_bz' => '100.00',
-            'gcash_account_name' => 'Juan Dela Cruz',
-            'gcash_mobile_number' => '09171234567',
+            'bank_name' => 'GCash',
+            'account_name' => 'Juan Dela Cruz',
+            'account_number' => '09171234567',
             'user_notes' => 'For weekly cashout',
         ])
             ->assertCreated()
@@ -190,8 +191,9 @@ class WalletApiTest extends TestCase
         // PRD-38: first request holds 80.00, dropping the real balance to 20.00.
         $this->postJson('/api/v1/wallet/withdrawals', [
             'amount_bz' => '80.00',
-            'gcash_account_name' => 'Juan Dela Cruz',
-            'gcash_mobile_number' => '09171234567',
+            'bank_name' => 'GCash',
+            'account_name' => 'Juan Dela Cruz',
+            'account_number' => '09171234567',
         ])->assertCreated();
 
         $this->assertDatabaseHas('wallets', [
@@ -202,8 +204,9 @@ class WalletApiTest extends TestCase
         // A second request for 30.00 now exceeds the remaining held-down balance.
         $this->postJson('/api/v1/wallet/withdrawals', [
             'amount_bz' => '30.00',
-            'gcash_account_name' => 'Juan Dela Cruz',
-            'gcash_mobile_number' => '09171234567',
+            'bank_name' => 'GCash',
+            'account_name' => 'Juan Dela Cruz',
+            'account_number' => '09171234567',
         ])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['amount_bz']);
@@ -294,8 +297,9 @@ class WalletApiTest extends TestCase
             'fee_rate_percent' => 1.5,
             'fee_bz_minor' => 188,
             'net_bz_minor' => 12312,
-            'gcash_account_name' => 'Juan Dela Cruz',
-            'gcash_mobile_number' => '09171234567',
+            'bank_name' => 'GCash',
+            'account_name' => 'Juan Dela Cruz',
+            'account_number' => '09171234567',
             'status' => WalletWithdrawalRequest::STATUS_PENDING,
         ]);
 

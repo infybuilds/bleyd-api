@@ -63,8 +63,9 @@ class WalletWithdrawalHoldTest extends TestCase
 
         $this->postJson('/api/v1/wallet/withdrawals', [
             'amount_bz' => $amount,
-            'gcash_account_name' => 'Juan Dela Cruz',
-            'gcash_mobile_number' => '09171234567',
+            'bank_name' => 'GCash',
+            'account_name' => 'Juan Dela Cruz',
+            'account_number' => '09171234567',
         ])->assertCreated();
 
         return WalletWithdrawalRequest::query()

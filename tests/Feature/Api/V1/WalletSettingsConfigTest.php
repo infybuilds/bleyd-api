@@ -69,8 +69,9 @@ class WalletSettingsConfigTest extends TestCase
 
         $payload = [
             'amount_bz' => '50',
-            'gcash_account_name' => 'Player One',
-            'gcash_mobile_number' => '09171234567',
+            'bank_name' => 'GCash',
+            'account_name' => 'Player One',
+            'account_number' => '09171234567',
         ];
 
         try {

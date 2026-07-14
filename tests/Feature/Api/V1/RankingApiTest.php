@@ -480,6 +480,64 @@ class RankingApiTest extends TestCase
             ->assertJsonPath('meta.total_players', 2);
     }
 
+    public function test_ranking_scores_can_be_filtered_by_search_term(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        $match = User::factory()->create(['blader_name' => 'ZoroSearchable']);
+        $other = User::factory()->create(['blader_name' => 'NamiElsewhere']);
+        $matchProfileId = $this->ensureAccountProfileId($match);
+        $otherProfileId = $this->ensureAccountProfileId($other);
+
+        RankingScore::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $match->id,
+            'player_profile_id' => $matchProfileId,
+            'points' => 50,
+            'wins' => 5,
+            'losses' => 0,
+            'draws' => 0,
+            'matches_played' => 5,
+            'rank_position' => 1,
+        ]);
+
+        RankingScore::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $other->id,
+            'player_profile_id' => $otherProfileId,
+            'points' => 40,
+            'wins' => 4,
+            'losses' => 1,
+            'draws' => 0,
+            'matches_played' => 5,
+            'rank_position' => 2,
+        ]);
+
+        $response = $this
+            ->getJson("/api/v1/rankings/boards/{$board->id}/scores?search=Zoro&per_page=100")
+            ->assertOk();
+
+        $items = collect($response->json('data'));
+
+        $this->assertTrue(
+            $items->contains(fn (array $entry): bool => (int) $entry['user_id'] === $matchProfileId)
+        );
+        $this->assertFalse(
+            $items->contains(fn (array $entry): bool => (int) $entry['user_id'] === $otherProfileId)
+        );
+    }
+
     private function ensureAccountProfileId(User $user): int
     {
         return (int) app(PlayerProfileSyncService::class)

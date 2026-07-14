@@ -20,6 +20,7 @@ class ListRankingBoardScoresService
         $sortDir = $filters['sort_dir'] ?? ($sortBy === 'points' ? 'desc' : 'asc');
         $perPage = max(1, min((int) ($filters['per_page'] ?? 20), self::MAX_BOARD_SCORES));
         $includeUnranked = (bool) ($filters['include_unranked'] ?? false);
+        $search = trim((string) ($filters['search'] ?? ''));
 
         if ($includeUnranked) {
             $this->ensureUnrankedScoresExist($board);
@@ -45,10 +46,34 @@ class ListRankingBoardScoresService
             $query->whereIn('name', ['admin', 'moderator']);
         };
 
+        // Filter by player blader name / first-last name, or the owner's email.
+        // Applied to both the top-N cut and the paginated query so a match past
+        // the default top-100 is still surfaced.
+        $applySearch = static function ($query) use ($search): void {
+            if ($search === '') {
+                return;
+            }
+
+            $like = '%'.str_replace(['%', '_'], ['\%', '\_'], $search).'%';
+
+            $query->where(function ($inner) use ($like): void {
+                $inner
+                    ->where('player_profiles.blader_name', 'like', $like)
+                    ->orWhere('player_profiles.first_name', 'like', $like)
+                    ->orWhere('player_profiles.last_name', 'like', $like)
+                    ->orWhereHas('playerProfile.owner', function ($ownerQuery) use ($like): void {
+                        $ownerQuery
+                            ->where('email', 'like', $like)
+                            ->orWhere('blader_name', 'like', $like);
+                    });
+            });
+        };
+
         $topScoreIds = RankingScore::query()
             ->join('player_profiles', 'player_profiles.id', '=', 'ranking_scores.player_profile_id')
             ->where('ranking_scores.leaderboard_id', $board->id)
             ->whereDoesntHave('playerProfile.owner.roles', $excludeStaffOwners)
+            ->tap($applySearch)
             ->tap($applyTiebreakers)
             ->limit(self::MAX_BOARD_SCORES)
             ->pluck('ranking_scores.id');
@@ -58,6 +83,7 @@ class ListRankingBoardScoresService
             ->select('ranking_scores.*', 'player_profiles.id as profile_reg_id')
             ->where('ranking_scores.leaderboard_id', $board->id)
             ->whereDoesntHave('playerProfile.owner.roles', $excludeStaffOwners)
+            ->tap($applySearch)
             ->when(
                 $topScoreIds->isNotEmpty(),
                 fn ($query) => $query->whereIn('ranking_scores.id', $topScoreIds->all()),

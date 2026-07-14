@@ -137,6 +137,15 @@ class TournamentController extends Controller
     {
         $user = $request->user();
         abort_if(! $user, Response::HTTP_UNAUTHORIZED);
+
+        // A child profile of an organizer must be treated as a normal player and
+        // cannot manage (delete) the parent's tournaments (PRD-44).
+        abort_if(
+            $this->activePlayerProfileResolver->resolveForRequest($request)->kind === 'child',
+            Response::HTTP_FORBIDDEN,
+            'Child profiles cannot manage tournaments.'
+        );
+
         $this->deleteTournamentService->handle($user, $tournament);
 
         return response()->noContent();

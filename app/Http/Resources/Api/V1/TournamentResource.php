@@ -2,8 +2,11 @@
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Models\PlayerProfile;
+use App\Services\Auth\ActivePlayerProfileResolver;
 use App\Services\Tournament\DeleteTournamentService;
 use App\Services\Tournament\SwissRoundsConfigService;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Facades\Storage;
@@ -16,7 +19,12 @@ class TournamentResource extends JsonResource
     public function toArray(Request $request): array
     {
         $viewer = $request->user('sanctum') ?? $request->user();
-        $isOrganizerOwner = $viewer && (int) $viewer->id === (int) $this->organizer_user_id;
+        // A child profile acting on behalf of a parent-organizer is a normal
+        // player: it must not inherit organizer ownership/controls (PRD-44).
+        $viewerActingAsChild = $this->viewerIsActingAsChild($request, $viewer);
+        $isOrganizerOwner = $viewer
+            && ! $viewerActingAsChild
+            && (int) $viewer->id === (int) $this->organizer_user_id;
         $registration = $this->relationLoaded('registration') ? $this->registration : null;
         $viewerPlayer = $this->relationLoaded('viewerPlayer') ? $this->viewerPlayer : null;
 
@@ -50,7 +58,8 @@ class TournamentResource extends JsonResource
             && $checkInAdminOnly
             && in_array($viewerStatus, ['pending', 'active'], true)
         );
-        $viewerCanDelete = app(DeleteTournamentService::class)->canDelete($viewer, $this->resource);
+        $viewerCanDelete = ! $viewerActingAsChild
+            && app(DeleteTournamentService::class)->canDelete($viewer, $this->resource);
 
         return [
             'id' => $this->id,
@@ -189,6 +198,36 @@ class TournamentResource extends JsonResource
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];
+    }
+
+    /**
+     * Whether the request is acting under a child player profile (via the
+     * X-Active-Player-Profile header). Memoized per request so list endpoints
+     * resolve it once rather than per tournament row.
+     */
+    private function viewerIsActingAsChild(Request $request, ?Authenticatable $viewer): bool
+    {
+        if (! $viewer) {
+            return false;
+        }
+
+        if ($request->attributes->has('viewer_acting_as_child')) {
+            return (bool) $request->attributes->get('viewer_acting_as_child');
+        }
+
+        $headerId = $request->header(ActivePlayerProfileResolver::HEADER_NAME);
+        $isChild = false;
+
+        if (is_numeric($headerId) && (int) $headerId > 0) {
+            $isChild = PlayerProfile::query()
+                ->where('owner_user_id', $viewer->getAuthIdentifier())
+                ->whereKey((int) $headerId)
+                ->value('kind') === 'child';
+        }
+
+        $request->attributes->set('viewer_acting_as_child', $isChild);
+
+        return $isChild;
     }
 
     private function bannerUrl(?string $path): ?string

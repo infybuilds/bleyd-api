@@ -198,4 +198,55 @@ class TournamentSelfWithdrawRefundTest extends TestCase
 
         $this->assertDatabaseHas('tournament_players', ['id' => $seat->id, 'withdrawal_status' => 'none']);
     }
+
+    /**
+     * PRD-45: in a tournament that does NOT require check-in, registration auto-stamps
+     * checked_in_at for bracket bookkeeping. That artifact must not strand the player —
+     * they can still request withdrawal before the tournament starts.
+     */
+    public function test_player_can_request_withdrawal_when_check_in_not_required_despite_auto_check_in(): void
+    {
+        $organizer = User::factory()->create();
+        $player = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'No CheckIn Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDay(),
+        ]);
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'fee_type' => 'free',
+            'require_payment' => false,
+            'require_check_in' => false,
+        ]);
+
+        $profile = PlayerProfile::query()->create([
+            'owner_user_id' => $player->id,
+            'user_id' => $player->id,
+            'kind' => 'account',
+            'blader_name' => 'nocheckin',
+            'first_name' => 'No',
+            'last_name' => 'CheckIn',
+            'gender' => 'do_not_specify',
+        ]);
+
+        // Auto-checked-in at registration because check-in is not required.
+        $seat = TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $player->id,
+            'player_profile_id' => $profile->id,
+            'status' => 'active',
+            'checked_in_at' => now(),
+        ]);
+
+        Sanctum::actingAs($player);
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/withdrawal-request")
+            ->assertOk()
+            ->assertJsonPath('data.withdrawal_status', 'requested');
+
+        $this->assertDatabaseHas('tournament_players', ['id' => $seat->id, 'withdrawal_status' => 'requested']);
+    }
 }

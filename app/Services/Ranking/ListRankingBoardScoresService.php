@@ -26,6 +26,10 @@ class ListRankingBoardScoresService
             $this->ensureUnrankedScoresExist($board);
         }
 
+        $regionId = (int) ($filters['region_id'] ?? 0);
+        $provinceId = (int) ($filters['province_id'] ?? 0);
+        $cityId = (int) ($filters['city_id'] ?? 0);
+
         $qualifiedSortBy = str_contains($sortBy, '.') ? $sortBy : "ranking_scores.{$sortBy}";
 
         $applyTiebreakers = static function ($query) use ($qualifiedSortBy, $sortDir): void {
@@ -69,11 +73,26 @@ class ListRankingBoardScoresService
             });
         };
 
+        // Filter ranking rows by the player's own location (PRD-48) so a viewer
+        // can narrow the board to their region / province / city.
+        $applyLocation = static function ($query) use ($regionId, $provinceId, $cityId): void {
+            if ($regionId > 0) {
+                $query->where('player_profiles.region_id', $regionId);
+            }
+            if ($provinceId > 0) {
+                $query->where('player_profiles.province_id', $provinceId);
+            }
+            if ($cityId > 0) {
+                $query->where('player_profiles.city_id', $cityId);
+            }
+        };
+
         $topScoreIds = RankingScore::query()
             ->join('player_profiles', 'player_profiles.id', '=', 'ranking_scores.player_profile_id')
             ->where('ranking_scores.leaderboard_id', $board->id)
             ->whereDoesntHave('playerProfile.owner.roles', $excludeStaffOwners)
             ->tap($applySearch)
+            ->tap($applyLocation)
             ->tap($applyTiebreakers)
             ->limit(self::MAX_BOARD_SCORES)
             ->pluck('ranking_scores.id');
@@ -84,6 +103,7 @@ class ListRankingBoardScoresService
             ->where('ranking_scores.leaderboard_id', $board->id)
             ->whereDoesntHave('playerProfile.owner.roles', $excludeStaffOwners)
             ->tap($applySearch)
+            ->tap($applyLocation)
             ->when(
                 $topScoreIds->isNotEmpty(),
                 fn ($query) => $query->whereIn('ranking_scores.id', $topScoreIds->all()),

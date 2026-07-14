@@ -86,6 +86,20 @@ class ListTournamentsService
             $query->where('format_id', $formatId);
         }
 
+        // Location filters (PRD-48) — narrow to a region / province / city so
+        // players can focus on tournaments they can actually attend.
+        if ($regionId = $request->integer('region_id')) {
+            $query->where('region_id', $regionId);
+        }
+
+        if ($provinceId = $request->integer('province_id')) {
+            $query->where('province_id', $provinceId);
+        }
+
+        if ($cityId = $request->integer('city_id')) {
+            $query->where('city_id', $cityId);
+        }
+
         if ($search = trim($request->string('search')->toString())) {
             $query->where(function (Builder $builder) use ($search): void {
                 $builder->where('title', 'like', "%{$search}%")

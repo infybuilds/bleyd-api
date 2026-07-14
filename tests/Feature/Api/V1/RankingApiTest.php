@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Api\V1;
 
+use App\Models\PlayerProfile;
 use App\Models\RankingBoard;
 use App\Models\RankingHistory;
 use App\Models\RankingScore;
@@ -536,6 +537,56 @@ class RankingApiTest extends TestCase
         $this->assertFalse(
             $items->contains(fn (array $entry): bool => (int) $entry['user_id'] === $otherProfileId)
         );
+    }
+
+    public function test_ranking_scores_can_be_filtered_by_city(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        $region = \App\Models\Region::query()->create(['name' => 'Region L', 'country_code' => 'PH', 'is_active' => true]);
+        $cityHere = \App\Models\City::query()->create(['region_id' => $region->id, 'name' => 'Here City', 'is_active' => true]);
+        $cityAway = \App\Models\City::query()->create(['region_id' => $region->id, 'name' => 'Away City', 'is_active' => true]);
+
+        $here = User::factory()->create();
+        $away = User::factory()->create();
+        $hereProfileId = $this->ensureAccountProfileId($here);
+        $awayProfileId = $this->ensureAccountProfileId($away);
+
+        PlayerProfile::query()->whereKey($hereProfileId)->update(['region_id' => $region->id, 'city_id' => $cityHere->id]);
+        PlayerProfile::query()->whereKey($awayProfileId)->update(['region_id' => $region->id, 'city_id' => $cityAway->id]);
+
+        foreach ([$hereProfileId => $here, $awayProfileId => $away] as $profileId => $user) {
+            RankingScore::query()->create([
+                'leaderboard_id' => $board->id,
+                'user_id' => $user->id,
+                'player_profile_id' => $profileId,
+                'points' => 10,
+                'wins' => 1,
+                'losses' => 0,
+                'draws' => 0,
+                'matches_played' => 1,
+                'rank_position' => 1,
+            ]);
+        }
+
+        $items = collect(
+            $this->getJson("/api/v1/rankings/boards/{$board->id}/scores?city_id={$cityHere->id}&per_page=100")
+                ->assertOk()
+                ->json('data')
+        );
+
+        $this->assertTrue($items->contains(fn (array $e): bool => (int) $e['user_id'] === $hereProfileId));
+        $this->assertFalse($items->contains(fn (array $e): bool => (int) $e['user_id'] === $awayProfileId));
     }
 
     private function ensureAccountProfileId(User $user): int

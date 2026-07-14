@@ -718,6 +718,26 @@ class WalletService
         if (isset($filters['reference'])) {
             $query->where('reference', (string) $filters['reference']);
         }
+        if (isset($filters['search']) && trim((string) $filters['search']) !== '') {
+            $like = '%'.str_replace(['%', '_'], ['\%', '\_'], trim((string) $filters['search'])).'%';
+
+            $query->where(function ($inner) use ($like): void {
+                $inner
+                    ->whereHas('user', function ($ownerQuery) use ($like): void {
+                        $ownerQuery
+                            ->where('blader_name', 'like', $like)
+                            ->orWhere('email', 'like', $like);
+                    })
+                    ->orWhereHas('actorUser', function ($actorQuery) use ($like): void {
+                        $actorQuery
+                            ->where('blader_name', 'like', $like)
+                            ->orWhere('email', 'like', $like);
+                    })
+                    ->orWhereHas('playerProfile', function ($profileQuery) use ($like): void {
+                        $profileQuery->where('blader_name', 'like', $like);
+                    });
+            });
+        }
         if (isset($filters['from'])) {
             $query->whereDate('created_at', '>=', $filters['from']);
         }

@@ -66,6 +66,40 @@ class AdminWalletLedgerTest extends TestCase
             ->assertJsonPath('data.0.reference', 'BLEYDPH-A');
     }
 
+    public function test_admin_ledger_can_be_filtered_by_player_name(): void
+    {
+        $alice = User::factory()->create(['blader_name' => 'AliceLedger']);
+        $bob = User::factory()->create(['blader_name' => 'BobLedger']);
+        $this->transactionFor($alice, WalletTransaction::CATEGORY_TOP_UP, 'BLEYDPH-ALICE');
+        $this->transactionFor($bob, WalletTransaction::CATEGORY_TOP_UP, 'BLEYDPH-BOB');
+
+        Sanctum::actingAs($this->admin());
+
+        $this->getJson('/api/v1/admin/wallet/transactions?search=Alice')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.reference', 'BLEYDPH-ALICE');
+    }
+
+    public function test_admin_ledger_can_be_filtered_by_date_range(): void
+    {
+        $user = User::factory()->create();
+        $this->transactionFor($user, WalletTransaction::CATEGORY_TOP_UP, 'BLEYDPH-OLD');
+        WalletTransaction::query()
+            ->where('reference', 'BLEYDPH-OLD')
+            ->update(['created_at' => now()->subYear()]);
+        $this->transactionFor($user, WalletTransaction::CATEGORY_TOP_UP, 'BLEYDPH-NEW');
+
+        Sanctum::actingAs($this->admin());
+
+        $from = now()->startOfMonth()->toDateString();
+
+        $this->getJson("/api/v1/admin/wallet/transactions?from={$from}")
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.reference', 'BLEYDPH-NEW');
+    }
+
     public function test_free_creation_is_logged_as_zero_amount_row(): void
     {
         $organizer = User::factory()->create();

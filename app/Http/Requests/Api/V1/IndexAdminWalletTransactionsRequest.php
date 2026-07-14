@@ -22,6 +22,7 @@ class IndexAdminWalletTransactionsRequest extends FormRequest
             'type' => ['sometimes', Rule::in(['credit', 'debit'])],
             'user_id' => ['sometimes', 'integer', 'min:1'],
             'reference' => ['sometimes', 'string', 'max:255'],
+            'search' => ['sometimes', 'nullable', 'string', 'max:120'],
             'from' => ['sometimes', 'date'],
             'to' => ['sometimes', 'date'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],

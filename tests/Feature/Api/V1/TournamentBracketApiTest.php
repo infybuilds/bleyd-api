@@ -961,6 +961,151 @@ class TournamentBracketApiTest extends TestCase
         $this->assertSame($expected, $participants);
     }
 
+    public function test_double_stage_finals_does_not_generate_unfillable_placement_match_for_bye_bracket(): void
+    {
+        $organizer = User::factory()->create();
+        $users = User::factory()->count(8)->create();
+
+        $singleElimination = TournamentFormat::query()->create(['name' => 'single_elimination']);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'format_id' => $singleElimination->id,
+            'title' => 'Double Stage Placement Cup',
+            'status' => 'ongoing',
+            'has_placement_matches' => true,
+        ]);
+
+        // A group-stage round marks this as a double-stage tournament: the placement
+        // ladder must be sized to the finals-bracket entrants (6 here: 4 real + 2 byes),
+        // not the full 8-player group roster.
+        TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 1,
+            'group_number' => 1,
+            'bracket_type' => 'swiss',
+        ]);
+
+        $quarterFinalRound = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 2,
+            'bracket' => 'upper',
+            'bracket_type' => 'single_elimination',
+        ]);
+
+        $semiFinalRound = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 3,
+            'bracket' => 'upper',
+            'bracket_type' => 'single_elimination',
+        ]);
+
+        $finalRound = TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 4,
+            'bracket' => 'upper',
+            'bracket_type' => 'single_elimination',
+        ]);
+
+        $players = collect($users)->map(fn (User $user): TournamentPlayer => TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $user->id,
+            'status' => 'active',
+        ]));
+
+        $semiFinalA = TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $semiFinalRound->id,
+            'status' => 'pending',
+        ]);
+
+        $semiFinalB = TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $semiFinalRound->id,
+            'status' => 'pending',
+        ]);
+
+        TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $finalRound->id,
+            'status' => 'pending',
+        ]);
+
+        // Two real quarterfinals (each yields a loser) + two byes (no losers). Only two
+        // quarterfinal losers can ever exist, so a 7th-place match would be unfillable.
+        $realQuarterFinalA = TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $quarterFinalRound->id,
+            'participant1_id' => $players[0]->id,
+            'participant2_id' => $players[1]->id,
+            'next_match_id' => $semiFinalA->id,
+            'status' => 'pending',
+        ]);
+
+        $realQuarterFinalB = TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $quarterFinalRound->id,
+            'participant1_id' => $players[2]->id,
+            'participant2_id' => $players[3]->id,
+            'next_match_id' => $semiFinalB->id,
+            'status' => 'pending',
+        ]);
+
+        TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $quarterFinalRound->id,
+            'participant1_id' => $players[4]->id,
+            'is_bye' => true,
+            'winner_player_id' => $players[4]->id,
+            'next_match_id' => $semiFinalA->id,
+            'status' => 'completed',
+        ]);
+
+        TournamentMatch::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_id' => $quarterFinalRound->id,
+            'participant1_id' => $players[5]->id,
+            'is_bye' => true,
+            'winner_player_id' => $players[5]->id,
+            'next_match_id' => $semiFinalB->id,
+            'status' => 'completed',
+        ]);
+
+        Sanctum::actingAs($organizer);
+
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/matches/{$realQuarterFinalA->id}/report-result", [
+            'result' => 'p1',
+            'participant1_score' => 2,
+            'participant2_score' => 0,
+        ])->assertOk();
+
+        $this->postJson("/api/v1/tournaments/{$tournament->id}/matches/{$realQuarterFinalB->id}/report-result", [
+            'result' => 'p2',
+            'participant1_score' => 1,
+            'participant2_score' => 2,
+        ])->assertOk();
+
+        // The two quarterfinal losers fill the 5th-place match; no unfillable
+        // 7th-place match is created.
+        $this->assertDatabaseMissing('tournament_matches', [
+            'tournament_id' => $tournament->id,
+            'placement_match_for' => 7,
+        ]);
+
+        $fifthPlaceMatch = TournamentMatch::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('placement_match_for', 5)
+            ->firstOrFail();
+
+        $participants = [(int) $fifthPlaceMatch->participant1_id, (int) $fifthPlaceMatch->participant2_id];
+        sort($participants);
+
+        $expected = [(int) $players[1]->id, (int) $players[2]->id];
+        sort($expected);
+
+        $this->assertSame($expected, $participants);
+    }
+
     public function test_single_elimination_creates_tenth_place_match_when_configured_and_assigns_loser(): void
     {
         $organizer = User::factory()->create();

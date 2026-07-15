@@ -455,7 +455,7 @@ class ReportTournamentMatchResultService
             return;
         }
 
-        $participantCount = (int) $tournament->players()->count();
+        $participantCount = $this->resolveEliminationParticipantCount($tournament);
         if ($participantCount < 4) {
             return;
         }
@@ -502,6 +502,48 @@ class ReportTournamentMatchResultService
 
             return;
         }
+    }
+
+    /**
+     * Number of real players competing in the single-elimination bracket, used to
+     * size the placement-match ladder. For a plain single-elimination tournament this
+     * is the roster. For a double-stage (group stage → single-elimination finals)
+     * tournament, only the players who advanced into the finals bracket can ever
+     * produce losers for its placement matches — using the full group-stage roster
+     * over-sizes the ladder and generates placement matches whose bye feeders leave
+     * them stuck at "TBD" forever. Byes count as one advancing player.
+     */
+    private function resolveEliminationParticipantCount(Tournament $tournament): int
+    {
+        $rosterCount = (int) $tournament->players()->count();
+
+        $hasGroupStage = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereNotNull('group_number')
+            ->exists();
+
+        if (! $hasGroupStage) {
+            return $rosterCount;
+        }
+
+        $firstFinalsRound = TournamentRound::query()
+            ->where('tournament_id', $tournament->id)
+            ->whereNull('group_number')
+            ->whereIn('bracket_type', ['single', 'single_elimination'])
+            ->orderBy('round_number')
+            ->first();
+
+        if (! $firstFinalsRound) {
+            return $rosterCount;
+        }
+
+        $entrants = (int) TournamentMatch::query()
+            ->where('round_id', $firstFinalsRound->id)
+            ->whereNull('placement_match_for')
+            ->get(['is_bye'])
+            ->sum(fn (TournamentMatch $match): int => $match->is_bye ? 1 : 2);
+
+        return $entrants > 0 ? $entrants : $rosterCount;
     }
 
     private function ensurePlacementMatchesExist(

@@ -1092,6 +1092,9 @@ class TournamentApiTest extends TestCase
             'status' => 'active',
             'valid_until' => $validUntil ?? now()->addDays(365)->toDateString(),
             'last_renewed_at' => now(),
+            // Match the real grant-approval flow (TournamentRequestController), which seeds
+            // five free creations; without it every create charges the (unfunded) wallet.
+            'free_tournament_creations_remaining' => 5,
         ]);
 
         return $user;

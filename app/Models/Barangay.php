@@ -11,7 +11,12 @@ class Barangay extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'city_id',
+        'psgc_code',
+        'name',
+        'is_active',
+    ];
 
     /**
      * @return array<string, string>

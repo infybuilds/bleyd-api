@@ -32,7 +32,7 @@ class StartTournamentService
         return DB::transaction(function () use ($tournament): array {
             $lockedTournament = Tournament::query()
                 ->whereKey($tournament->id)
-                ->with(['type', 'format', 'roundRobinSettings', 'doubleStageSettings.groupStageFormat'])
+                ->with(['type', 'format', 'registration', 'roundRobinSettings', 'doubleStageSettings.groupStageFormat'])
                 ->lockForUpdate()
                 ->firstOrFail();
 
@@ -70,6 +70,10 @@ class StartTournamentService
             $activePlayers = TournamentPlayer::query()
                 ->where('tournament_id', $lockedTournament->id)
                 ->where('status', 'active')
+                ->when(
+                    (bool) ($lockedTournament->registration?->require_check_in ?? false),
+                    fn ($query) => $query->whereNotNull('checked_in_at')
+                )
                 ->orderByRaw('seed is null')
                 ->orderBy('seed')
                 ->orderBy('id')
@@ -77,7 +81,9 @@ class StartTournamentService
 
             if ($activePlayers->count() < 2) {
                 throw ValidationException::withMessages([
-                    'players' => ['At least two active players are required before starting.'],
+                    'players' => [($lockedTournament->registration?->require_check_in ?? false)
+                        ? 'At least two checked-in active players are required before starting.'
+                        : 'At least two active players are required before starting.'],
                 ]);
             }
 

@@ -64,7 +64,10 @@ class StoreTournamentRequest extends FormRequest
             'summary' => ['nullable', 'string', 'max:255'],
             'description' => ['nullable', 'string'],
             'banner_path' => ['nullable', 'string', 'max:255'],
-            'banner' => ['sometimes', 'file', 'image', 'max:5120'],
+            // PRD-26: a banner image is required to PUBLISH a tournament (data quality for discovery
+            // + the PRD-08 banner surface). Drafts stay exempt so organizers can save incomplete
+            // work; edits also stay optional (UpdateTournamentRequest).
+            'banner' => ['required_unless:status,draft', 'file', 'image', 'max:5120'],
             'status' => [
                 'nullable',
                 Rule::in([
@@ -82,9 +85,10 @@ class StoreTournamentRequest extends FormRequest
             'has_placement_matches' => ['sometimes', 'boolean'],
             'placement_match_start' => ['nullable', 'integer', 'min:1'],
             'auto_assign_stations' => ['sometimes', 'boolean'],
-            'region_id' => ['nullable', 'integer', 'exists:regions,id'],
-            'province_id' => ['nullable', 'integer', 'exists:provinces,id'],
-            'city_id' => ['nullable', 'integer', 'exists:cities,id'],
+            // PRD-26: region/province/city are required to PUBLISH (discovery + filtering); drafts exempt.
+            'region_id' => ['required_unless:status,draft', 'integer', 'exists:regions,id'],
+            'province_id' => ['required_unless:status,draft', 'integer', 'exists:provinces,id'],
+            'city_id' => ['required_unless:status,draft', 'integer', 'exists:cities,id'],
             'swiss_points_match_win' => ['nullable', 'numeric', 'min:0'],
             'swiss_points_match_tie' => ['nullable', 'numeric', 'min:0'],
             'swiss_points_game_win' => ['nullable', 'numeric', 'min:0'],

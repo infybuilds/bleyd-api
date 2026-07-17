@@ -10,6 +10,7 @@ use App\Models\TournamentPlayer;
 use App\Models\TournamentRound;
 use App\Models\TournamentType;
 use App\Models\User;
+use App\Models\Wallet;
 use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
@@ -39,7 +40,13 @@ abstract class TournamentFlowTestCase extends TestCase
             'status' => 'active',
             'valid_until' => now()->addDays(365)->toDateString(),
             'last_renewed_at' => now(),
+            'free_tournament_creations_remaining' => 5,
         ]);
+
+        Wallet::query()->updateOrCreate(
+            ['user_id' => $user->id],
+            ['balance_bz_minor' => 2000]
+        );
 
         return $user;
     }

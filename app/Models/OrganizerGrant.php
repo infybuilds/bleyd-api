@@ -10,7 +10,20 @@ class OrganizerGrant extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    public const STATUS_ACTIVE = 'active';
+
+    public const STATUS_INACTIVE = 'inactive';
+
+    public const STATUS_REVOKED = 'revoked';
+
+    protected $fillable = [
+        'user_id',
+        'source_request_id',
+        'status',
+        'valid_until',
+        'last_renewed_at',
+        'free_tournament_creations_remaining',
+    ];
 
     /**
      * @return array<string, string>
@@ -20,7 +33,15 @@ class OrganizerGrant extends Model
         return [
             'valid_until' => 'date',
             'last_renewed_at' => 'datetime',
+            'free_tournament_creations_remaining' => 'integer',
         ];
+    }
+
+    public function isActiveNow(): bool
+    {
+        return $this->status === self::STATUS_ACTIVE
+            && $this->valid_until !== null
+            && $this->valid_until->gte(now()->startOfDay());
     }
 
     public function user(): BelongsTo
@@ -33,4 +54,3 @@ class OrganizerGrant extends Model
         return $this->belongsTo(TournamentRequest::class, 'source_request_id');
     }
 }
-

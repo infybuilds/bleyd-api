@@ -4,8 +4,8 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\IndexRankingBoardHistoryRequest;
-use App\Http\Requests\Api\V1\IndexRankingBoardsRequest;
 use App\Http\Requests\Api\V1\IndexRankingBoardScoresRequest;
+use App\Http\Requests\Api\V1\IndexRankingBoardsRequest;
 use App\Http\Requests\Api\V1\IndexRankingTypesRequest;
 use App\Http\Resources\Api\V1\RankingBoardResource;
 use App\Http\Resources\Api\V1\RankingHistoryResource;
@@ -93,7 +93,8 @@ class RankingController extends Controller
             ->handle($board, $request->validated())
             ->appends($request->query());
 
-        return RankingScoreResource::collection($scores);
+        return RankingScoreResource::collection($scores)
+            ->additional(['meta' => ['total_players' => $service->countRankablePlayers()]]);
     }
 
     public function history(

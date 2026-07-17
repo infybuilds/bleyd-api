@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Http\Controllers\Concerns\AuthorizesTournamentManagement;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\StoreTournamentStationRequest;
 use App\Http\Requests\Api\V1\UpdateTournamentStationRequest;
@@ -16,6 +17,8 @@ use Illuminate\Http\Response;
 
 class TournamentStationController extends Controller
 {
+    use AuthorizesTournamentManagement;
+
     public function __construct(
         private readonly AutoAssignTournamentStationsService $autoAssignTournamentStationsService,
     ) {}
@@ -43,7 +46,7 @@ class TournamentStationController extends Controller
 
     public function store(StoreTournamentStationRequest $request, Tournament $tournament): JsonResponse
     {
-        $this->ensureOrganizer($request, $tournament);
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.station_create');
 
         $station = TournamentStation::query()->create([
             'tournament_id' => $tournament->id,
@@ -71,7 +74,9 @@ class TournamentStationController extends Controller
         Tournament $tournament,
         TournamentStation $station
     ): TournamentStationResource {
-        $this->ensureOrganizer($request, $tournament);
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.station_update', [
+            'station_id' => (int) $station->id,
+        ]);
 
         $station = $this->resolveStation($tournament, $station);
         $station->fill($request->validated());
@@ -82,7 +87,9 @@ class TournamentStationController extends Controller
 
     public function destroy(Request $request, Tournament $tournament, TournamentStation $station): Response
     {
-        $this->ensureOrganizer($request, $tournament);
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.station_delete', [
+            'station_id' => (int) $station->id,
+        ]);
 
         $station = $this->resolveStation($tournament, $station);
         $station->delete();
@@ -95,13 +102,5 @@ class TournamentStationController extends Controller
         abort_if((int) $station->tournament_id !== (int) $tournament->id, Response::HTTP_NOT_FOUND);
 
         return $station;
-    }
-
-    private function ensureOrganizer(Request $request, Tournament $tournament): void
-    {
-        $user = $request->user();
-
-        abort_if(! $user, Response::HTTP_UNAUTHORIZED);
-        abort_if((int) $user->id !== (int) $tournament->organizer_user_id, Response::HTTP_FORBIDDEN);
     }
 }

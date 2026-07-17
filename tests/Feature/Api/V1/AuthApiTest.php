@@ -813,6 +813,7 @@ class AuthApiTest extends TestCase
             'status' => 'active',
             'valid_until' => now()->addDays(365)->toDateString(),
             'last_renewed_at' => now(),
+            'free_tournament_creations_remaining' => 5,
         ]);
 
         Sanctum::actingAs($user);
@@ -822,7 +823,8 @@ class AuthApiTest extends TestCase
         $response->assertOk()
             ->assertJsonPath('user.capabilities.can_access_admin_panel', true)
             ->assertJsonPath('user.capabilities.can_access_member_surface', false)
-            ->assertJsonPath('user.capabilities.can_create_tournament', false);
+            ->assertJsonPath('user.capabilities.can_create_tournament', false)
+            ->assertJsonPath('user.capabilities.free_tournament_creations_remaining', 5);
     }
 
     public function test_organizer_capabilities_require_active_organizer_grant(): void
@@ -845,11 +847,14 @@ class AuthApiTest extends TestCase
             'status' => 'active',
             'valid_until' => now()->addDays(365)->toDateString(),
             'last_renewed_at' => now(),
+            'free_tournament_creations_remaining' => 5,
         ]);
 
         $withGrant = $this->getJson('/api/v1/auth/profile');
         $withGrant->assertOk()
-            ->assertJsonPath('user.capabilities.can_create_tournament', true);
+            ->assertJsonPath('user.capabilities.can_create_tournament', true)
+            ->assertJsonPath('user.capabilities.free_tournament_creations_remaining', 5)
+            ->assertJsonPath('user.capabilities.tournament_creation_fee_bz', 25);
     }
 
     public function test_verified_user_can_update_profile_fields_location_and_image(): void

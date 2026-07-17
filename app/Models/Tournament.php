@@ -12,7 +12,28 @@ class Tournament extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'organizer_user_id',
+        'category_id',
+        'type_id',
+        'format_id',
+        'winner_player_id',
+        'title',
+        'summary',
+        'description',
+        'banner_path',
+        'status',
+        'slug',
+        'starts_at',
+        'ends_at',
+        'max_players',
+        'has_placement_matches',
+        'placement_match_start',
+        'auto_assign_stations',
+        'region_id',
+        'province_id',
+        'city_id',
+    ];
 
     /**
      * @return array<string, string>

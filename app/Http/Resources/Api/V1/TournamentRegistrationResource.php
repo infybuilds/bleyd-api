@@ -19,6 +19,7 @@ class TournamentRegistrationResource extends JsonResource
             'fee_type' => $this->fee_type,
             'fee_amount' => $this->fee_amount,
             'require_payment' => $this->require_payment,
+            'require_approval' => $this->require_approval,
             'require_check_in' => $this->require_check_in,
             'check_in_duration' => $this->check_in_duration,
             'check_in_admin_only' => $this->check_in_admin_only,

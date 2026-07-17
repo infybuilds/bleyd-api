@@ -25,18 +25,37 @@ class ChildAccountUpgradeService
     public function initiateForParent(User $parent, ChildProfile $childProfile, string $email): ChildAccountUpgrade
     {
         $scopedChildProfile = $this->scopedChildProfile($parent, $childProfile);
+
+        return $this->createPendingClaim($scopedChildProfile, $email, (int) $parent->id);
+    }
+
+    /**
+     * PRD-09: admin-initiated migration of a child into a standalone player account. Reuses the
+     * same claim-link flow as the parent-initiated path, but scoped to any child (not the actor's
+     * own). The claim is recorded against the child's real parent for continuity.
+     */
+    public function initiateForAdmin(ChildProfile $childProfile, string $email): ChildAccountUpgrade
+    {
+        $childProfile->loadMissing('activePendingAccountUpgrade');
+        abort_if($childProfile->graduated_at !== null, 410, 'This child profile has already been upgraded.');
+
+        return $this->createPendingClaim($childProfile, $email, (int) $childProfile->parent_user_id);
+    }
+
+    private function createPendingClaim(ChildProfile $childProfile, string $email, int $parentUserId): ChildAccountUpgrade
+    {
         $normalizedEmail = strtolower(trim($email));
 
-        $this->expireStalePendingClaimsForChild($scopedChildProfile->id);
+        $this->expireStalePendingClaimsForChild($childProfile->id);
         $this->expireStalePendingClaimsForEmail($normalizedEmail);
-        $this->ensureEligibleForUpgrade($scopedChildProfile);
-        $this->ensureNoPendingClaimForChild($scopedChildProfile);
+        $this->ensureEligibleForUpgrade($childProfile);
+        $this->ensureNoPendingClaimForChild($childProfile);
         $this->ensureEmailIsAvailableForClaim($normalizedEmail);
 
         $token = Str::random(64);
         $upgrade = ChildAccountUpgrade::query()->create([
-            'child_profile_id' => $scopedChildProfile->id,
-            'parent_user_id' => $parent->id,
+            'child_profile_id' => $childProfile->id,
+            'parent_user_id' => $parentUserId,
             'email' => $normalizedEmail,
             'token_hash' => $this->hashToken($token),
             'status' => ChildAccountUpgrade::STATUS_PENDING,
@@ -45,7 +64,7 @@ class ChildAccountUpgradeService
 
         Notification::route('mail', $normalizedEmail)->notify(
             new ChildAccountUpgradeClaimNotification(
-                (string) $scopedChildProfile->blader_name,
+                (string) $childProfile->blader_name,
                 $token,
                 $upgrade->expires_at ?? now()->addDays(self::CLAIM_TTL_DAYS),
             ),

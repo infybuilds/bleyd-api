@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\IndexAdminOrganizerGrantsRequest;
 use App\Http\Resources\Api\V1\AdminOrganizerGrantResource;
 use App\Http\Resources\Api\V1\AdminOverviewResource;
+use App\Models\ChildProfile;
 use App\Models\OrganizerGrant;
 use App\Models\Tournament;
 use App\Models\TournamentRequest;
@@ -19,7 +20,10 @@ class AdminDashboardController extends Controller
         $today = now()->toDateString();
 
         return new AdminOverviewResource([
-            'users_total' => User::query()->count(),
+            // PRD-33: children are real accounts — count non-graduated ones alongside full users
+            // (graduated children already appear as their new User, so they are not double-counted).
+            'users_total' => User::query()->count()
+                + ChildProfile::query()->whereNull('graduated_to_user_id')->count(),
             'tournaments_total' => Tournament::query()->count(),
             'organizer_requests_pending' => TournamentRequest::query()
                 ->where('status', 'for_verification')
@@ -38,7 +42,7 @@ class AdminDashboardController extends Controller
         $perPage = max(1, min((int) ($filters['per_page'] ?? 25), 100));
 
         $query = OrganizerGrant::query()
-            ->with('user')
+            ->with(['user', 'sourceRequest'])
             ->orderByDesc('last_renewed_at')
             ->orderByDesc('id');
 

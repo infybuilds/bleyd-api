@@ -399,7 +399,10 @@ class TournamentStandingsService
             'id' => $participant->id,
             'user_id' => $participant->player_profile_id,
             'seed' => $participant->seed,
-            'blader_name' => $participant->playerProfile?->blader_name,
+            'blader_name' => $participant->displayName(),
+            'display_name' => $participant->displayName(),
+            'participant_type' => $participant->participant_type ?? TournamentPlayer::PARTICIPANT_REGISTERED,
+            'is_guest' => $participant->isGuest(),
         ];
     }
 

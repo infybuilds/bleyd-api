@@ -23,6 +23,7 @@ class UpsertTournamentRegistrationRequest extends FormRequest
             'fee_type' => ['sometimes', Rule::in(['free', 'paid'])],
             'fee_amount' => ['sometimes', 'nullable', 'numeric', 'min:0'],
             'require_payment' => ['sometimes', 'boolean'],
+            'require_approval' => ['sometimes', 'boolean'],
             'require_check_in' => ['sometimes', 'boolean'],
             'check_in_duration' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'check_in_admin_only' => ['sometimes', 'boolean'],
@@ -46,14 +47,59 @@ class UpsertTournamentRegistrationRequest extends FormRequest
                 return;
             }
 
-            foreach (['fee_type', 'fee_amount', 'require_payment'] as $field) {
-                if (! $this->exists($field)) {
-                    continue;
+            // PRD-27: the fee is editable while the tournament is still in its registration
+            // period (draft or registration_open, before it starts). New registrations are
+            // charged the live fee; already-paid players keep their recorded amount (PRD-13),
+            // so an edit never re-charges or refunds retroactively. Outside the window the fee
+            // fields are locked with a clear message.
+            $startsAt = $tournament->starts_at;
+            $withinRegistrationWindow = in_array((string) $tournament->status, ['draft', 'registration_open'], true)
+                && ($startsAt === null || $startsAt->isFuture());
+
+            if (! $withinRegistrationWindow) {
+                foreach (['fee_type', 'fee_amount', 'require_payment'] as $field) {
+                    if (! $this->exists($field)) {
+                        continue;
+                    }
+
+                    $validator->errors()->add(
+                        $field,
+                        'The registration fee can only be edited while registration is open, before the tournament starts.'
+                    );
+                }
+            }
+
+            $feeType = $this->input('fee_type');
+            $feeAmount = $this->input('fee_amount');
+            $requirePayment = $this->boolean('require_payment');
+
+            if ($feeType === 'paid') {
+                if (! $this->exists('fee_amount') || ! is_numeric($feeAmount) || (float) $feeAmount <= 0) {
+                    $validator->errors()->add(
+                        'fee_amount',
+                        'Paid tournaments must have a registration fee greater than zero.'
+                    );
                 }
 
+                if (! $requirePayment) {
+                    $validator->errors()->add(
+                        'require_payment',
+                        'Paid tournaments must require payment.'
+                    );
+                }
+            }
+
+            if ($this->exists('fee_amount') && $feeType !== 'paid') {
                 $validator->errors()->add(
-                    $field,
-                    'Registration fee can only be set during creation.'
+                    'fee_amount',
+                    'Only paid tournaments may define a registration fee.'
+                );
+            }
+
+            if ($requirePayment && $feeType !== 'paid') {
+                $validator->errors()->add(
+                    'require_payment',
+                    'Only paid tournaments can require payment.'
                 );
             }
         });

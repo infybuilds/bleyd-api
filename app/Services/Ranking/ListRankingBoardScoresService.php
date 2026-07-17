@@ -20,10 +20,15 @@ class ListRankingBoardScoresService
         $sortDir = $filters['sort_dir'] ?? ($sortBy === 'points' ? 'desc' : 'asc');
         $perPage = max(1, min((int) ($filters['per_page'] ?? 20), self::MAX_BOARD_SCORES));
         $includeUnranked = (bool) ($filters['include_unranked'] ?? false);
+        $search = trim((string) ($filters['search'] ?? ''));
 
         if ($includeUnranked) {
             $this->ensureUnrankedScoresExist($board);
         }
+
+        $regionId = (int) ($filters['region_id'] ?? 0);
+        $provinceId = (int) ($filters['province_id'] ?? 0);
+        $cityId = (int) ($filters['city_id'] ?? 0);
 
         $qualifiedSortBy = str_contains($sortBy, '.') ? $sortBy : "ranking_scores.{$sortBy}";
 
@@ -45,10 +50,49 @@ class ListRankingBoardScoresService
             $query->whereIn('name', ['admin', 'moderator']);
         };
 
+        // Filter by player blader name / first-last name, or the owner's email.
+        // Applied to both the top-N cut and the paginated query so a match past
+        // the default top-100 is still surfaced.
+        $applySearch = static function ($query) use ($search): void {
+            if ($search === '') {
+                return;
+            }
+
+            $like = '%'.str_replace(['%', '_'], ['\%', '\_'], $search).'%';
+
+            $query->where(function ($inner) use ($like): void {
+                $inner
+                    ->where('player_profiles.blader_name', 'like', $like)
+                    ->orWhere('player_profiles.first_name', 'like', $like)
+                    ->orWhere('player_profiles.last_name', 'like', $like)
+                    ->orWhereHas('playerProfile.owner', function ($ownerQuery) use ($like): void {
+                        $ownerQuery
+                            ->where('email', 'like', $like)
+                            ->orWhere('blader_name', 'like', $like);
+                    });
+            });
+        };
+
+        // Filter ranking rows by the player's own location (PRD-48) so a viewer
+        // can narrow the board to their region / province / city.
+        $applyLocation = static function ($query) use ($regionId, $provinceId, $cityId): void {
+            if ($regionId > 0) {
+                $query->where('player_profiles.region_id', $regionId);
+            }
+            if ($provinceId > 0) {
+                $query->where('player_profiles.province_id', $provinceId);
+            }
+            if ($cityId > 0) {
+                $query->where('player_profiles.city_id', $cityId);
+            }
+        };
+
         $topScoreIds = RankingScore::query()
             ->join('player_profiles', 'player_profiles.id', '=', 'ranking_scores.player_profile_id')
             ->where('ranking_scores.leaderboard_id', $board->id)
             ->whereDoesntHave('playerProfile.owner.roles', $excludeStaffOwners)
+            ->tap($applySearch)
+            ->tap($applyLocation)
             ->tap($applyTiebreakers)
             ->limit(self::MAX_BOARD_SCORES)
             ->pluck('ranking_scores.id');
@@ -58,6 +102,8 @@ class ListRankingBoardScoresService
             ->select('ranking_scores.*', 'player_profiles.id as profile_reg_id')
             ->where('ranking_scores.leaderboard_id', $board->id)
             ->whereDoesntHave('playerProfile.owner.roles', $excludeStaffOwners)
+            ->tap($applySearch)
+            ->tap($applyLocation)
             ->when(
                 $topScoreIds->isNotEmpty(),
                 fn ($query) => $query->whereIn('ranking_scores.id', $topScoreIds->all()),
@@ -66,6 +112,20 @@ class ListRankingBoardScoresService
             ->with(['playerProfile.city', 'playerProfile.province', 'playerProfile.owner'])
             ->tap($applyTiebreakers)
             ->cursorPaginate($perPage);
+    }
+
+    /**
+     * Total players eligible to appear on any leaderboard: distinct non-staff
+     * player profiles. Matches the staff-owner exclusion applied to the board
+     * itself so the count and the list agree.
+     */
+    public function countRankablePlayers(): int
+    {
+        return PlayerProfile::query()
+            ->whereDoesntHave('owner.roles', function ($query): void {
+                $query->whereIn('name', ['admin', 'moderator']);
+            })
+            ->count();
     }
 
     private function ensureUnrankedScoresExist(RankingBoard $board): void

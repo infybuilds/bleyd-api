@@ -43,7 +43,7 @@ class GenerateSwissRoundService
         return DB::transaction(function () use ($tournament): array {
             $lockedTournament = Tournament::query()
                 ->whereKey($tournament->id)
-                ->with(['format', 'swissSettings'])
+                ->with(['format', 'registration', 'swissSettings'])
                 ->lockForUpdate()
                 ->firstOrFail();
 
@@ -87,7 +87,9 @@ class GenerateSwissRoundService
             $players = $this->resolveSwissPlayers($lockedTournament);
             if ($players->count() < 2) {
                 throw ValidationException::withMessages([
-                    'players' => ['At least two active players are required to generate a swiss round.'],
+                    'players' => [($lockedTournament->registration?->require_check_in ?? false)
+                        ? 'At least two checked-in active players are required to generate a swiss round.'
+                        : 'At least two active players are required to generate a swiss round.'],
                 ]);
             }
 
@@ -208,6 +210,10 @@ class GenerateSwissRoundService
     {
         return $tournament->players()
             ->where('status', 'active')
+            ->when(
+                (bool) ($tournament->registration?->require_check_in ?? false),
+                fn ($query) => $query->whereNotNull('checked_in_at')
+            )
             ->orderByDesc('score')
             ->orderByDesc('wins')
             ->orderBy('id')

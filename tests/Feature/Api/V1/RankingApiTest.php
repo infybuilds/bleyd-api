@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Api\V1;
 
+use App\Models\PlayerProfile;
 use App\Models\RankingBoard;
 use App\Models\RankingHistory;
 use App\Models\RankingScore;
@@ -446,6 +447,146 @@ class RankingApiTest extends TestCase
         $payload = $response->json();
         $nextUrl = $payload['next_page_url'] ?? ($payload['links']['next'] ?? null);
         $this->assertNull($nextUrl);
+    }
+
+    public function test_scores_response_includes_total_players_excluding_staff(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        Role::findOrCreate('admin', 'sanctum');
+
+        $playerOne = User::factory()->create();
+        $playerTwo = User::factory()->create();
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+
+        $this->ensureAccountProfileId($playerOne);
+        $this->ensureAccountProfileId($playerTwo);
+        $this->ensureAccountProfileId($admin);
+
+        // Two non-staff players present, no scores yet: board renders empty but total is exposed.
+        $this->getJson("/api/v1/rankings/boards/{$board->id}/scores?sort_by=points&sort_dir=desc&per_page=100")
+            ->assertOk()
+            ->assertJsonPath('meta.total_players', 2);
+    }
+
+    public function test_ranking_scores_can_be_filtered_by_search_term(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        $match = User::factory()->create(['blader_name' => 'ZoroSearchable']);
+        $other = User::factory()->create(['blader_name' => 'NamiElsewhere']);
+        $matchProfileId = $this->ensureAccountProfileId($match);
+        $otherProfileId = $this->ensureAccountProfileId($other);
+
+        RankingScore::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $match->id,
+            'player_profile_id' => $matchProfileId,
+            'points' => 50,
+            'wins' => 5,
+            'losses' => 0,
+            'draws' => 0,
+            'matches_played' => 5,
+            'rank_position' => 1,
+        ]);
+
+        RankingScore::query()->create([
+            'leaderboard_id' => $board->id,
+            'user_id' => $other->id,
+            'player_profile_id' => $otherProfileId,
+            'points' => 40,
+            'wins' => 4,
+            'losses' => 1,
+            'draws' => 0,
+            'matches_played' => 5,
+            'rank_position' => 2,
+        ]);
+
+        $response = $this
+            ->getJson("/api/v1/rankings/boards/{$board->id}/scores?search=Zoro&per_page=100")
+            ->assertOk();
+
+        $items = collect($response->json('data'));
+
+        $this->assertTrue(
+            $items->contains(fn (array $entry): bool => (int) $entry['user_id'] === $matchProfileId)
+        );
+        $this->assertFalse(
+            $items->contains(fn (array $entry): bool => (int) $entry['user_id'] === $otherProfileId)
+        );
+    }
+
+    public function test_ranking_scores_can_be_filtered_by_city(): void
+    {
+        $type = RankingType::query()->create([
+            'code' => 'duel_ranking',
+            'name' => 'Duel Ranking',
+            'source_domain' => 'battle',
+            'is_active' => true,
+        ]);
+        $board = RankingBoard::query()->create([
+            'ruleset_id' => $type->id,
+            'scope_level' => 'global',
+            'is_active' => true,
+        ]);
+
+        $region = \App\Models\Region::query()->create(['name' => 'Region L', 'country_code' => 'PH', 'is_active' => true]);
+        $cityHere = \App\Models\City::query()->create(['region_id' => $region->id, 'name' => 'Here City', 'is_active' => true]);
+        $cityAway = \App\Models\City::query()->create(['region_id' => $region->id, 'name' => 'Away City', 'is_active' => true]);
+
+        $here = User::factory()->create();
+        $away = User::factory()->create();
+        $hereProfileId = $this->ensureAccountProfileId($here);
+        $awayProfileId = $this->ensureAccountProfileId($away);
+
+        PlayerProfile::query()->whereKey($hereProfileId)->update(['region_id' => $region->id, 'city_id' => $cityHere->id]);
+        PlayerProfile::query()->whereKey($awayProfileId)->update(['region_id' => $region->id, 'city_id' => $cityAway->id]);
+
+        foreach ([$hereProfileId => $here, $awayProfileId => $away] as $profileId => $user) {
+            RankingScore::query()->create([
+                'leaderboard_id' => $board->id,
+                'user_id' => $user->id,
+                'player_profile_id' => $profileId,
+                'points' => 10,
+                'wins' => 1,
+                'losses' => 0,
+                'draws' => 0,
+                'matches_played' => 1,
+                'rank_position' => 1,
+            ]);
+        }
+
+        $items = collect(
+            $this->getJson("/api/v1/rankings/boards/{$board->id}/scores?city_id={$cityHere->id}&per_page=100")
+                ->assertOk()
+                ->json('data')
+        );
+
+        $this->assertTrue($items->contains(fn (array $e): bool => (int) $e['user_id'] === $hereProfileId));
+        $this->assertFalse($items->contains(fn (array $e): bool => (int) $e['user_id'] === $awayProfileId));
     }
 
     private function ensureAccountProfileId(User $user): int

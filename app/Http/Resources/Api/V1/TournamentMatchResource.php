@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Models\TournamentPlayer;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -60,36 +61,21 @@ class TournamentMatchResource extends JsonResource
                     return null;
                 }
 
-                return [
-                    'id' => $this->participant1->id,
-                    'user_id' => $this->participant1->player_profile_id,
-                    'status' => $this->participant1->status,
-                    'blader_name' => $this->participant1->playerProfile?->blader_name,
-                ];
+                return $this->participantPayload($this->participant1);
             }),
             'participant2' => $this->whenLoaded('participant2', function (): ?array {
                 if (! $this->participant2) {
                     return null;
                 }
 
-                return [
-                    'id' => $this->participant2->id,
-                    'user_id' => $this->participant2->player_profile_id,
-                    'status' => $this->participant2->status,
-                    'blader_name' => $this->participant2->playerProfile?->blader_name,
-                ];
+                return $this->participantPayload($this->participant2);
             }),
             'winner_player' => $this->whenLoaded('winnerPlayer', function (): ?array {
                 if (! $this->winnerPlayer) {
                     return null;
                 }
 
-                return [
-                    'id' => $this->winnerPlayer->id,
-                    'user_id' => $this->winnerPlayer->player_profile_id,
-                    'status' => $this->winnerPlayer->status,
-                    'blader_name' => $this->winnerPlayer->playerProfile?->blader_name,
-                ];
+                return $this->participantPayload($this->winnerPlayer);
             }),
             'next_match' => $this->whenLoaded('nextMatch', function (): ?array {
                 if (! $this->nextMatch) {
@@ -113,6 +99,22 @@ class TournamentMatchResource extends JsonResource
             }),
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function participantPayload(TournamentPlayer $participant): array
+    {
+        return [
+            'id' => $participant->id,
+            'user_id' => $participant->player_profile_id,
+            'status' => $participant->status,
+            'blader_name' => $participant->displayName(),
+            'display_name' => $participant->displayName(),
+            'participant_type' => $participant->participant_type ?? TournamentPlayer::PARTICIPANT_REGISTERED,
+            'is_guest' => $participant->isGuest(),
         ];
     }
 }

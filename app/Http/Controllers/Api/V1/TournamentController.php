@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Http\Controllers\Concerns\AuthorizesTournamentManagement;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\StoreTournamentRequest;
 use App\Http\Requests\Api\V1\UpdateTournamentRequest;
@@ -17,13 +18,15 @@ use App\Services\Tournament\DeleteTournamentService;
 use App\Services\Tournament\ListTournamentsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 
 class TournamentController extends Controller
 {
+    use AuthorizesTournamentManagement;
+
     public function __construct(
         private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
         private readonly ListTournamentsService $listTournamentsService,
@@ -87,7 +90,7 @@ class TournamentController extends Controller
 
     public function update(UpdateTournamentRequest $request, Tournament $tournament): TournamentResource
     {
-        $this->ensureOrganizerOwner($request, $tournament);
+        $this->authorizeTournamentManagement($request, $tournament, 'tournament.update');
 
         $payload = $request->validated();
         $bannerUpload = $request->file('banner');
@@ -134,6 +137,15 @@ class TournamentController extends Controller
     {
         $user = $request->user();
         abort_if(! $user, Response::HTTP_UNAUTHORIZED);
+
+        // A child profile of an organizer must be treated as a normal player and
+        // cannot manage (delete) the parent's tournaments (PRD-44).
+        abort_if(
+            $this->activePlayerProfileResolver->resolveForRequest($request)->kind === 'child',
+            Response::HTTP_FORBIDDEN,
+            'Child profiles cannot manage tournaments.'
+        );
+
         $this->deleteTournamentService->handle($user, $tournament);
 
         return response()->noContent();
@@ -147,15 +159,6 @@ class TournamentController extends Controller
 
         abort_if(! $user->hasRole('organizer'), Response::HTTP_FORBIDDEN, 'Only organizers can create tournaments.');
         $this->ensureActiveOrganizerGrant($user);
-    }
-
-    private function ensureOrganizerOwner(Request $request, Tournament $tournament): void
-    {
-        $user = $request->user();
-        abort_if(! $user, Response::HTTP_UNAUTHORIZED);
-
-        $this->ensureCanCreateTournament($user);
-        abort_if((int) $user->id !== (int) $tournament->organizer_user_id, Response::HTTP_FORBIDDEN);
     }
 
     private function ensureActiveOrganizerGrant(User $user): void

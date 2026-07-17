@@ -97,6 +97,7 @@ class TournamentRegistrationApiTest extends TestCase
         $createResponse->assertCreated()
             ->assertJsonPath('data.tournament_id', $tournament->id)
             ->assertJsonPath('data.registration_type', 'open_signup')
+            ->assertJsonPath('data.fee_amount', '50.00')
             ->assertJsonPath('data.require_payment', true);
 
         $updateResponse = $this->patchJson("/api/v1/tournaments/{$tournament->id}/registrations", [
@@ -116,14 +117,16 @@ class TournamentRegistrationApiTest extends TestCase
         ]);
     }
 
-    public function test_organizer_cannot_change_registration_fee_settings_after_creation(): void
+    public function test_organizer_can_edit_registration_fee_during_registration(): void
     {
+        // PRD-27: the fee is editable while the tournament is still in its registration period.
         $organizer = User::factory()->create();
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
-            'title' => 'Locked Fee Cup',
-            'status' => 'draft',
+            'title' => 'Editable Fee Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDays(7),
         ]);
 
         TournamentRegistration::query()->create([
@@ -137,9 +140,46 @@ class TournamentRegistrationApiTest extends TestCase
         Sanctum::actingAs($organizer);
 
         $response = $this->patchJson("/api/v1/tournaments/{$tournament->id}/registrations", [
-            'fee_type' => 'free',
-            'fee_amount' => 0,
-            'require_payment' => false,
+            'fee_type' => 'paid',
+            'fee_amount' => 75,
+            'require_payment' => true,
+        ]);
+
+        $response->assertOk()->assertJsonPath('data.fee_amount', '75.00');
+
+        $this->assertDatabaseHas('tournament_registrations', [
+            'tournament_id' => $tournament->id,
+            'fee_type' => 'paid',
+            'fee_amount' => '75.00',
+        ]);
+    }
+
+    public function test_organizer_cannot_edit_registration_fee_after_tournament_starts(): void
+    {
+        // PRD-27: once the tournament has started the fee window is closed.
+        $organizer = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Started Fee Cup',
+            'status' => 'ongoing',
+            'starts_at' => now()->subHour(),
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'fee_type' => 'paid',
+            'fee_amount' => 50,
+            'require_payment' => true,
+        ]);
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->patchJson("/api/v1/tournaments/{$tournament->id}/registrations", [
+            'fee_type' => 'paid',
+            'fee_amount' => 75,
+            'require_payment' => true,
         ]);
 
         $response->assertUnprocessable()
@@ -147,9 +187,30 @@ class TournamentRegistrationApiTest extends TestCase
 
         $this->assertDatabaseHas('tournament_registrations', [
             'tournament_id' => $tournament->id,
-            'fee_type' => 'paid',
-            'require_payment' => 1,
+            'fee_amount' => '50.00',
         ]);
+    }
+
+    public function test_paid_registration_requires_a_positive_fee_amount(): void
+    {
+        $organizer = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Fee Validation Cup',
+            'status' => 'draft',
+        ]);
+
+        Sanctum::actingAs($organizer);
+
+        $response = $this->putJson("/api/v1/tournaments/{$tournament->id}/registrations", [
+            'registration_type' => 'open_signup',
+            'fee_type' => 'paid',
+            'require_payment' => true,
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['fee_amount']);
     }
 
     public function test_registration_validation_and_resource_shape_are_stable(): void

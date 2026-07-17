@@ -2,16 +2,22 @@
 
 namespace App\Services\Auth;
 
-use App\Models\PlayerProfile;
 use App\Models\ChildProfile;
+use App\Models\OrganizerGrant;
 use App\Models\ParentRequest;
+use App\Models\PlayerProfile;
 use App\Models\TournamentRequest;
 use App\Models\User;
+use App\Services\Wallet\WalletService;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Schema;
 
 class UserCapabilitiesService
 {
+    public function __construct(
+        private readonly WalletService $walletService,
+    ) {}
+
     public function isChildProfileFeatureAvailable(): bool
     {
         try {
@@ -81,9 +87,30 @@ class UserCapabilitiesService
         return $this->hasActiveOrganizerGrant($user);
     }
 
+    public function freeTournamentCreationsRemainingFor(User $user): int
+    {
+        $grant = $this->activeOrganizerGrantFor($user);
+
+        return max(0, (int) ($grant?->free_tournament_creations_remaining ?? 0));
+    }
+
     public function isOrganizerRequestRoleEligible(User $user): bool
     {
-        return ! $user->hasAnyRole(['admin', 'moderator', 'organizer']);
+        if ($user->hasAnyRole(['admin', 'moderator'])) {
+            return false;
+        }
+
+        // A revoked organizer must be reinstated by an admin (PRD-06 §6) — they cannot
+        // self-reapply.
+        $grant = $user->organizerGrant()->first();
+        if ($grant !== null && $grant->status === OrganizerGrant::STATUS_REVOKED) {
+            return false;
+        }
+
+        // A never-organizer or an expired/downgraded organizer (grant no longer active)
+        // may apply or renew. Only an organizer with a currently-active grant is blocked
+        // from re-applying (PRD-06).
+        return ! $this->hasActiveOrganizerGrant($user);
     }
 
     public function hasPendingOrganizerRequest(User $user): bool
@@ -184,6 +211,20 @@ class UserCapabilitiesService
     }
 
     /**
+     * PRD-36: admins and moderators can supervise (view + manage) any tournament they do not own.
+     * Money-moving actions (refund, paid-player removal, withdrawal approve/decline) stay owner-only
+     * and are NOT granted by this capability.
+     */
+    public function canSuperviseTournaments(User $user, ?PlayerProfile $activeProfile = null): bool
+    {
+        if ($activeProfile?->kind === 'child') {
+            return false;
+        }
+
+        return $user->hasAnyRole(['admin', 'moderator']);
+    }
+
+    /**
      * @return array<string, bool|int|null>
      */
     public function toArray(User $user, ?PlayerProfile $activeProfile = null): array
@@ -204,8 +245,11 @@ class UserCapabilitiesService
                 'pending_additional_child_slot_request_id' => null,
                 'child_profile_slot_limit' => 0,
                 'can_review_parent_requests' => false,
+                'can_supervise_tournaments' => false,
                 'is_parent' => false,
                 'can_view_children' => false,
+                'free_tournament_creations_remaining' => 0,
+                'tournament_creation_fee_bz' => (float) $this->walletService->tournamentCreationFeeBz(),
             ];
         }
 
@@ -252,8 +296,11 @@ class UserCapabilitiesService
             'pending_additional_child_slot_request_id' => $pendingAdditionalChildSlotRequest?->id,
             'child_profile_slot_limit' => $childProfileSlotLimit,
             'can_review_parent_requests' => $this->canReviewParentRequests($user, $activeProfile),
+            'can_supervise_tournaments' => $this->canSuperviseTournaments($user, $activeProfile),
             'is_parent' => $isParent,
             'can_view_children' => $canUseChildProfileFeatures && $isParent,
+            'free_tournament_creations_remaining' => $this->freeTournamentCreationsRemainingFor($user),
+            'tournament_creation_fee_bz' => (float) $this->walletService->tournamentCreationFeeBz(),
         ];
     }
 
@@ -271,12 +318,30 @@ class UserCapabilitiesService
 
     private function hasActiveOrganizerGrant(User $user): bool
     {
+        $grant = $this->activeOrganizerGrantFor($user);
+
+        return $grant !== null
+            && $grant->valid_until !== null
+            && $grant->valid_until->gte(now()->startOfDay());
+    }
+
+    private function activeOrganizerGrantFor(User $user): ?OrganizerGrant
+    {
         $grant = $user->organizerGrant()->first();
         $today = now()->startOfDay();
 
-        return $grant !== null
-            && $grant->status === 'active'
-            && $grant->valid_until !== null
-            && $grant->valid_until->gte($today);
+        if (! $grant) {
+            return null;
+        }
+
+        if ($grant->status !== 'active') {
+            return null;
+        }
+
+        if ($grant->valid_until === null || $grant->valid_until->lt($today)) {
+            return null;
+        }
+
+        return $grant;
     }
 }

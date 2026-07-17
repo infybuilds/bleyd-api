@@ -20,7 +20,13 @@ class TournamentParticipationGateService
 
     public function ensureSelfWithdrawAllowed(Tournament $tournament, TournamentPlayer $player): void
     {
-        if ($player->checked_in_at !== null) {
+        // Only a genuine check-in blocks self-withdrawal. When the tournament does
+        // not require check-in, registration auto-stamps checked_in_at for bracket
+        // bookkeeping (RegisterTournamentPlayerService) — that artifact must not
+        // strand the player with no way to back out (PRD-45).
+        $requiresCheckIn = (bool) ($tournament->registration?->require_check_in ?? false);
+
+        if ($requiresCheckIn && $player->checked_in_at !== null) {
             throw ValidationException::withMessages([
                 'checked_in_at' => ['Checked-in players can no longer withdraw themselves from the tournament.'],
             ]);

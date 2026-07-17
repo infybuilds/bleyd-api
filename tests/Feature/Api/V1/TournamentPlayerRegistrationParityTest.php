@@ -3,14 +3,14 @@
 namespace Tests\Feature\Api\V1;
 
 use App\Models\ChildProfile;
-use App\Models\Tournament;
 use App\Models\TournamentPlayer;
+use App\Models\Tournament;
 use App\Models\TournamentRegistration;
+use App\Models\Wallet;
+use App\Models\WalletTransaction;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -417,11 +417,19 @@ class TournamentPlayerRegistrationParityTest extends TestCase
         ]);
     }
 
-    public function test_paid_self_join_requires_payment_proof_upload(): void
+    public function test_paid_self_join_deducts_fee_from_player_wallet_and_credits_organizer_wallet(): void
     {
         $organizer = User::factory()->create();
         $joiner = User::factory()->create();
         $joinerProfileId = $this->ensureAccountProfileId($joiner);
+        Wallet::query()->create([
+            'user_id' => $organizer->id,
+            'balance_bz_minor' => 0,
+        ]);
+        Wallet::query()->create([
+            'user_id' => $joiner->id,
+            'balance_bz_minor' => 1_000,
+        ]);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -433,6 +441,7 @@ class TournamentPlayerRegistrationParityTest extends TestCase
             'tournament_id' => $tournament->id,
             'registration_type' => 'open_signup',
             'fee_type' => 'paid',
+            'fee_amount' => 15,
             'require_payment' => true,
             'require_check_in' => false,
         ]);
@@ -442,22 +451,64 @@ class TournamentPlayerRegistrationParityTest extends TestCase
         $response = $this->withHeader('X-Active-Player-Profile', (string) $joinerProfileId)
             ->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
 
-        $response->assertUnprocessable()
-            ->assertJsonValidationErrors(['payment_proof_file']);
+        $response->assertCreated()
+            ->assertJsonPath('data.user_id', $joinerProfileId)
+            ->assertJsonPath('data.status', 'active');
 
-        $this->assertDatabaseMissing('tournament_players', [
+        $playerId = (int) $response->json('data.id');
+        $transactionRefs = WalletTransaction::query()
+            ->where('source_type', TournamentPlayer::class)
+            ->where('source_id', $playerId)
+            ->pluck('reference')
+            ->all();
+
+        $this->assertCount(2, $transactionRefs);
+        $this->assertCount(2, array_unique($transactionRefs));
+
+        $this->assertDatabaseHas('wallets', [
+            'user_id' => $joiner->id,
+            'balance_bz_minor' => 850,
+        ]);
+
+        $this->assertDatabaseHas('wallets', [
+            'user_id' => $organizer->id,
+            'balance_bz_minor' => 150,
+        ]);
+
+        $this->assertDatabaseHas('wallet_transactions', [
+            'user_id' => $joiner->id,
+            'type' => WalletTransaction::TYPE_DEBIT,
+            'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
+            'amount_bz_minor' => 1500,
+        ]);
+
+        $this->assertDatabaseHas('wallet_transactions', [
+            'user_id' => $organizer->id,
+            'type' => WalletTransaction::TYPE_CREDIT,
+            'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
+            'amount_bz_minor' => 1500,
+        ]);
+
+        $this->assertDatabaseHas('tournament_players', [
             'tournament_id' => $tournament->id,
             'player_profile_id' => $joinerProfileId,
+            'status' => 'active',
         ]);
     }
 
-    public function test_paid_self_join_stores_payment_proof_upload(): void
+    public function test_paid_self_join_fails_when_wallet_is_insufficient(): void
     {
-        Storage::fake('public');
-
         $organizer = User::factory()->create();
         $joiner = User::factory()->create();
         $joinerProfileId = $this->ensureAccountProfileId($joiner);
+        Wallet::query()->create([
+            'user_id' => $organizer->id,
+            'balance_bz_minor' => 0,
+        ]);
+        Wallet::query()->create([
+            'user_id' => $joiner->id,
+            'balance_bz_minor' => 500,
+        ]);
 
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
@@ -469,6 +520,7 @@ class TournamentPlayerRegistrationParityTest extends TestCase
             'tournament_id' => $tournament->id,
             'registration_type' => 'open_signup',
             'fee_type' => 'paid',
+            'fee_amount' => 15,
             'require_payment' => true,
             'require_check_in' => false,
         ]);
@@ -476,24 +528,14 @@ class TournamentPlayerRegistrationParityTest extends TestCase
         Sanctum::actingAs($joiner);
 
         $response = $this->withHeader('X-Active-Player-Profile', (string) $joinerProfileId)
-            ->post("/api/v1/tournaments/{$tournament->id}/players", [
-                'payment_proof_file' => UploadedFile::fake()->image('payment-proof.jpg'),
-            ], ['Accept' => 'application/json']);
+            ->postJson("/api/v1/tournaments/{$tournament->id}/players", []);
 
-        $response->assertCreated()
-            ->assertJsonPath('data.user_id', $joinerProfileId)
-            ->assertJsonPath('data.status', 'active');
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['wallet']);
 
-        $paymentProofPath = $response->json('data.payment_proof_path');
-        $this->assertIsString($paymentProofPath);
-        Storage::disk('public')->assertExists($paymentProofPath);
-        $response->assertJsonPath('data.payment_proof_url', Storage::disk('public')->url($paymentProofPath));
-
-        $this->assertDatabaseHas('tournament_players', [
+        $this->assertDatabaseMissing('tournament_players', [
             'tournament_id' => $tournament->id,
             'player_profile_id' => $joinerProfileId,
-            'status' => 'active',
-            'payment_proof_path' => $paymentProofPath,
         ]);
     }
 

@@ -11,7 +11,12 @@ class Province extends Model
 {
     use HasFactory;
 
-    protected $guarded = [];
+    protected $fillable = [
+        'region_id',
+        'psgc_code',
+        'name',
+        'is_active',
+    ];
 
     /**
      * @return array<string, string>

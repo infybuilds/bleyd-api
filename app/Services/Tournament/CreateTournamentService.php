@@ -11,9 +11,11 @@ use App\Models\TournamentRoundRobinSetting;
 use App\Models\TournamentSwissSetting;
 use App\Models\TournamentType;
 use App\Models\User;
+use App\Services\Wallet\WalletService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class CreateTournamentService
 {
@@ -61,6 +63,10 @@ class CreateTournamentService
         'double_stage_group_format_name',
     ];
 
+    public function __construct(
+        private readonly WalletService $walletService,
+    ) {}
+
     /**
      * @param  array<string, mixed>  $payload
      */
@@ -81,7 +87,7 @@ class CreateTournamentService
                 $created->save();
             }
 
-            $this->renewOrganizerGrant($user);
+            $this->applyOrganizerTournamentCreationPolicy($user, $created->id);
 
             return $created;
         });
@@ -227,7 +233,7 @@ class CreateTournamentService
         }
     }
 
-    private function renewOrganizerGrant(User $user): void
+    private function applyOrganizerTournamentCreationPolicy(User $user, int $tournamentId): void
     {
         /** @var OrganizerGrant|null $grant */
         $grant = OrganizerGrant::query()
@@ -236,12 +242,46 @@ class CreateTournamentService
             ->first();
 
         if (! $grant) {
-            return;
+            throw ValidationException::withMessages([
+                'organizer' => ['Organizer status is inactive or expired. Please re-apply as organizer.'],
+            ]);
         }
 
-        $grant->status = 'active';
-        $grant->valid_until = now()->addDays(365)->toDateString();
-        $grant->last_renewed_at = now();
+        if (
+            $grant->status !== 'active'
+            || ! $grant->valid_until
+            || $grant->valid_until->lt(now()->startOfDay())
+        ) {
+            throw ValidationException::withMessages([
+                'organizer' => ['Organizer status is inactive or expired. Please re-apply as organizer.'],
+            ]);
+        }
+
+        if ((int) $grant->free_tournament_creations_remaining > 0) {
+            $grant->free_tournament_creations_remaining = max(
+                0,
+                (int) $grant->free_tournament_creations_remaining - 1
+            );
+
+            // PRD-02: log the free-credit creation so it is auditable in the admin ledger.
+            $this->walletService->recordFreeTournamentCreation(
+                $user,
+                Tournament::class,
+                $tournamentId,
+            );
+        } else {
+            $this->walletService->chargeTournamentCreationFee(
+                $user,
+                $this->walletService->tournamentCreationFeeMinor(),
+                Tournament::class,
+                $tournamentId,
+                'Tournament creation fee.'
+            );
+        }
+
+        // Persist only the free-creation decrement. Grant validity is set at approval/
+        // renewal (TournamentRequestController::review), not silently extended on every
+        // creation — otherwise expiry (PRD-05) could never fire for an active creator.
         $grant->save();
     }
 

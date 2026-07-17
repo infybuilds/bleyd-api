@@ -7,14 +7,17 @@ use App\Models\Tournament;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentRegistration;
 use App\Models\User;
+use App\Services\Wallet\WalletMoney;
+use App\Services\Wallet\WalletService;
 use Illuminate\Http\Response;
-use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class RegisterTournamentPlayerService
 {
     public function __construct(
         private readonly TournamentParticipationGateService $tournamentParticipationGateService,
+        private readonly WalletService $walletService,
     ) {}
 
     /**
@@ -25,7 +28,6 @@ class RegisterTournamentPlayerService
         User $actor,
         PlayerProfile $activeProfile,
         array $payload,
-        ?UploadedFile $paymentProofUpload = null,
     ): TournamentPlayer {
         $this->ensureUserCanJoinTournaments($actor);
         $this->ensureTournamentOpenForRegistration($tournament);
@@ -55,12 +57,11 @@ class RegisterTournamentPlayerService
             targetProfileId: $targetProfileId,
         );
 
-        $paymentProofPath = $this->resolvePaymentProofPath(
-            tournament: $tournament,
-            targetProfileId: $targetProfileId,
-            paymentProofUpload: $paymentProofUpload,
-            existingPath: $payload['payment_proof_path'] ?? null,
-        );
+        // PRD-11-B: the paid-join charge is based on OWNERSHIP, not which profile is
+        // "active". Whenever the actor owns the joined profile (their own account or their
+        // own child), the actor's wallet is charged — regardless of the active profile or
+        // whether the child id arrived via header or body.
+        $actorOwnsTarget = (int) $targetOwner->id === (int) $actor->id;
 
         $alreadyJoined = TournamentPlayer::query()
             ->where('tournament_id', $tournament->id)
@@ -73,16 +74,27 @@ class RegisterTournamentPlayerService
             ]);
         }
 
+        $normalizedTargetName = TournamentPlayer::normalizeDisplayName((string) $targetProfile->blader_name);
+        $guestNameConflict = TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('participant_type', TournamentPlayer::PARTICIPANT_GUEST)
+            ->where('guest_blader_name_normalized', $normalizedTargetName)
+            ->exists();
+
+        if ($guestNameConflict) {
+            throw ValidationException::withMessages([
+                'user_id' => ['That blader name is already used by a guest in this tournament.'],
+            ]);
+        }
+
         $payload['tournament_id'] = $tournament->id;
         $payload['user_id'] = $targetOwner->id;
         $payload['player_profile_id'] = $targetProfileId;
-        $payload['payment_proof_path'] = $paymentProofPath;
-        unset($payload['payment_proof_file']);
+        $payload['participant_type'] = TournamentPlayer::PARTICIPANT_REGISTERED;
+        unset($payload['payment_proof_file'], $payload['payment_proof_path']);
 
         if (! $isOrganizer) {
             unset($payload['status'], $payload['check_in']);
-
-            $this->ensurePaymentProofProvided($registration, $paymentProofPath);
             $payload['status'] = $this->resolveSelfJoinStatus($registration);
         } elseif ($isSelfJoin) {
             unset($payload['status'], $payload['check_in']);
@@ -117,15 +129,73 @@ class RegisterTournamentPlayerService
 
         unset($payload['check_in']);
 
-        $player = $legacyProfilelessPlayer instanceof TournamentPlayer
-            ? $this->reconcileLegacyProfilelessAccountEntry(
-                legacyPlayer: $legacyProfilelessPlayer,
-                payload: $payload,
-            )
-            : TournamentPlayer::query()->create($payload);
-        $player->load(['playerProfile', 'category', 'checkedInByUser']);
+        // PRD-29: attribute a child-initiated charge to the child profile (money still debits the
+        // parent's shared wallet). Only child profiles carry this snapshot; adults stay parent/self.
+        $initiatingProfileId = $targetProfile->kind === 'child' ? (int) $targetProfile->id : null;
 
-        return $player;
+        return DB::transaction(function () use (
+            $actorOwnsTarget,
+            $initiatingProfileId,
+            $legacyProfilelessPlayer,
+            $payload,
+            $registration,
+            $targetOwner,
+            $targetProfile,
+            $tournament
+        ): TournamentPlayer {
+            Tournament::query()->whereKey($tournament->id)->lockForUpdate()->firstOrFail();
+            $this->ensureTournamentHasCapacity($tournament);
+
+            $guestNameConflict = TournamentPlayer::query()
+                ->where('tournament_id', $tournament->id)
+                ->where('participant_type', TournamentPlayer::PARTICIPANT_GUEST)
+                ->where(
+                    'guest_blader_name_normalized',
+                    TournamentPlayer::normalizeDisplayName((string) $targetProfile->blader_name),
+                )
+                ->exists();
+
+            if ($guestNameConflict) {
+                throw ValidationException::withMessages([
+                    'user_id' => ['That blader name is already used by a guest in this tournament.'],
+                ]);
+            }
+
+            $player = $legacyProfilelessPlayer instanceof TournamentPlayer
+                ? $this->reconcileLegacyProfilelessAccountEntry(
+                    legacyPlayer: $legacyProfilelessPlayer,
+                    payload: $payload,
+                )
+                : TournamentPlayer::query()->create($payload);
+
+            // PRD-17: when approval is required the fee is charged on approval, not at join.
+            $chargeAtJoin = $actorOwnsTarget
+                && ($registration?->require_payment ?? false) === true
+                && ($registration?->require_approval ?? false) !== true;
+
+            if ($chargeAtJoin) {
+                $feeAmountMinor = WalletMoney::decimalToMinor((string) ($registration->fee_amount ?? '0'));
+                if ($feeAmountMinor <= 0) {
+                    throw ValidationException::withMessages([
+                        'fee_amount' => ['Paid tournaments must define a registration fee greater than zero.'],
+                    ]);
+                }
+
+                $this->walletService->transferTournamentRegistrationFee(
+                    payer: $targetOwner,
+                    recipient: User::query()->findOrFail($tournament->organizer_user_id),
+                    amountMinor: $feeAmountMinor,
+                    sourceType: TournamentPlayer::class,
+                    sourceId: $player->id,
+                    notes: 'Tournament registration fee.',
+                    initiatingProfileId: $initiatingProfileId,
+                );
+            }
+
+            $player->load(['playerProfile', 'category', 'checkedInByUser']);
+
+            return $player;
+        });
     }
 
     private function findLegacyProfilelessAccountEntry(
@@ -237,23 +307,6 @@ class RegisterTournamentPlayerService
         }
     }
 
-    private function ensurePaymentProofProvided(
-        ?TournamentRegistration $registration,
-        ?string $paymentProofPath,
-    ): void {
-        if (($registration?->require_payment ?? false) !== true) {
-            return;
-        }
-
-        if (is_string($paymentProofPath) && trim($paymentProofPath) !== '') {
-            return;
-        }
-
-        throw ValidationException::withMessages([
-            'payment_proof_file' => ['Payment proof is required for paid tournaments.'],
-        ]);
-    }
-
     private function isSelfJoinRegistration(
         User $actor,
         PlayerProfile $activeProfile,
@@ -266,28 +319,11 @@ class RegisterTournamentPlayerService
 
     private function resolveSelfJoinStatus(?TournamentRegistration $registration): string
     {
-        return (bool) ($registration?->require_check_in ?? false) ? 'pending' : 'active';
-    }
+        // PRD-17: an approval-gated join starts as pending (requested) until the organizer
+        // approves; check-in-required joins are also pending.
+        $requiresApproval = (bool) ($registration?->require_approval ?? false);
+        $requiresCheckIn = (bool) ($registration?->require_check_in ?? false);
 
-    private function resolvePaymentProofPath(
-        Tournament $tournament,
-        int $targetProfileId,
-        ?UploadedFile $paymentProofUpload,
-        mixed $existingPath,
-    ): ?string {
-        if ($paymentProofUpload instanceof UploadedFile) {
-            return $paymentProofUpload->store(
-                "tournament-payment-proofs/{$tournament->id}/{$targetProfileId}",
-                'public',
-            );
-        }
-
-        if (! is_string($existingPath)) {
-            return null;
-        }
-
-        $normalized = trim($existingPath);
-
-        return $normalized !== '' ? $normalized : null;
+        return $requiresApproval || $requiresCheckIn ? 'pending' : 'active';
     }
 }

@@ -8,8 +8,8 @@ use App\Models\TournamentCategory;
 use App\Models\TournamentDoubleStageSetting;
 use App\Models\TournamentFormat;
 use App\Models\TournamentPlayer;
-use App\Models\TournamentRoundRobinSetting;
 use App\Models\TournamentRegistration;
+use App\Models\TournamentRoundRobinSetting;
 use App\Models\TournamentSwissSetting;
 use App\Models\TournamentType;
 use App\Models\User;
@@ -326,7 +326,9 @@ class TournamentApiTest extends TestCase
             'format_id' => $format->id,
             'title' => 'Create Cup',
             'summary' => 'Created via API',
-            'status' => 'registration_open',
+            // PRD-26: publish now requires banner+location (covered by TournamentCreationRequiredFieldsTest);
+            // this persistence test creates a draft, which is exempt.
+            'status' => 'draft',
             'max_players' => 16,
             'has_placement_matches' => true,
         ]);
@@ -338,7 +340,7 @@ class TournamentApiTest extends TestCase
         $this->assertDatabaseHas('tournaments', [
             'title' => 'Create Cup',
             'organizer_user_id' => $user->id,
-            'status' => 'registration_open',
+            'status' => 'draft',
         ]);
     }
 
@@ -374,6 +376,7 @@ class TournamentApiTest extends TestCase
 
         $response = $this->postJson('/api/v1/tournaments', [
             'title' => 'Double Stage Swiss Group Cup',
+            'status' => 'draft', // PRD-26: settings-persistence test, exempt from publish banner/location.
             'type_name' => 'double_stage',
             'format_name' => 'single_elimination',
             'double_stage_group_size' => 6,
@@ -455,6 +458,7 @@ class TournamentApiTest extends TestCase
 
         $response = $this->postJson('/api/v1/tournaments', [
             'title' => 'Round Robin Tie Break Cup',
+            'status' => 'draft', // PRD-26: settings-persistence test, exempt from publish banner/location.
             'type_name' => 'single_stage',
             'format_name' => 'round_robin',
             'round_robin_rounds_per_opponent' => 2,
@@ -522,6 +526,7 @@ class TournamentApiTest extends TestCase
             'type_id' => $type->id,
             'format_id' => $format->id,
             'title' => 'Banner Cup',
+            'status' => 'draft', // PRD-26: banner-upload test; draft exempts the location requirement.
             'banner' => $banner,
         ], [
             'Accept' => 'application/json',
@@ -824,6 +829,9 @@ class TournamentApiTest extends TestCase
             'type_id' => $type->id,
             'format_id' => $format->id,
             'title' => 'Restricted Create Cup',
+            // PRD-26: draft skips the publish-only banner/location rules so this asserts the
+            // role gate (403), not field validation.
+            'status' => 'draft',
         ];
 
         $player = User::factory()->create();
@@ -855,12 +863,17 @@ class TournamentApiTest extends TestCase
             'type_id' => $type->id,
             'format_id' => $format->id,
             'title' => 'Expired Organizer Cup',
+            // PRD-26: draft skips publish-only banner/location rules so this asserts the grant gate.
+            'status' => 'draft',
         ])->assertForbidden();
     }
 
-    public function test_tournament_creation_resets_organizer_lifecycle_to_365_days(): void
+    public function test_tournament_creation_does_not_extend_organizer_grant_validity(): void
     {
-        $user = $this->createActiveOrganizer(now()->addDays(30)->toDateString());
+        // PRD-05: creating a tournament must NOT silently renew the grant to +365 days,
+        // otherwise an active creator's grant could never lapse and downgrade.
+        $expiry = now()->addDays(30)->toDateString();
+        $user = $this->createActiveOrganizer($expiry);
         Sanctum::actingAs($user);
         $category = TournamentCategory::query()->create(['name' => 'Open', 'status' => 'active']);
         $type = TournamentType::query()->create(['name' => 'Official']);
@@ -871,6 +884,7 @@ class TournamentApiTest extends TestCase
             'type_id' => $type->id,
             'format_id' => $format->id,
             'title' => 'Renewal Cup',
+            'status' => 'draft', // PRD-26: grant-behaviour test, exempt from publish banner/location.
         ])->assertCreated();
 
         $this->assertDatabaseHas('organizer_grants', [
@@ -878,8 +892,9 @@ class TournamentApiTest extends TestCase
             'status' => 'active',
         ]);
 
+        // Validity is preserved, not pushed out to +365 days.
         $grant = OrganizerGrant::query()->where('user_id', $user->id)->first();
-        $this->assertSame(now()->addDays(365)->toDateString(), $grant?->valid_until?->toDateString());
+        $this->assertSame($expiry, $grant?->valid_until?->toDateString());
     }
 
     public function test_can_show_tournament_by_custom_slug(): void
@@ -1057,6 +1072,7 @@ class TournamentApiTest extends TestCase
             'format_id' => $format->id,
             'title' => 'Slugged Cup',
             'slug' => 'slugged-cup',
+            'status' => 'draft', // PRD-26: slug-uniqueness test, exempt from publish banner/location.
         ];
 
         $this->postJson('/api/v1/tournaments', $payload)->assertCreated();
@@ -1076,6 +1092,9 @@ class TournamentApiTest extends TestCase
             'status' => 'active',
             'valid_until' => $validUntil ?? now()->addDays(365)->toDateString(),
             'last_renewed_at' => now(),
+            // Match the real grant-approval flow (TournamentRequestController), which seeds
+            // five free creations; without it every create charges the (unfunded) wallet.
+            'free_tournament_creations_remaining' => 5,
         ]);
 
         return $user;

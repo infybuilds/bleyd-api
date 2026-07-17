@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Models\TournamentPlayer;
 use App\Models\WalletTransaction;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -18,6 +19,10 @@ class TournamentPlayerResource extends JsonResource
             'id' => $this->id,
             'tournament_id' => $this->tournament_id,
             'user_id' => $this->player_profile_id,
+            'participant_type' => $this->participant_type ?? TournamentPlayer::PARTICIPANT_REGISTERED,
+            'is_guest' => $this->isGuest(),
+            'display_name' => $this->displayName(),
+            'guest_blader_name' => $this->isGuest() ? $this->guest_blader_name : null,
             'category_id' => $this->category_id,
             'group_id' => $this->group_id,
             'seed' => $this->seed,
@@ -110,6 +115,10 @@ class TournamentPlayerResource extends JsonResource
      */
     private function resolvePaidRegistration(): ?bool
     {
+        if ($this->isGuest()) {
+            return false;
+        }
+
         if (! $this->relationLoaded('walletTransactions')) {
             return null;
         }
@@ -122,6 +131,10 @@ class TournamentPlayerResource extends JsonResource
 
     private function resolveIsRefunded(): ?bool
     {
+        if ($this->isGuest()) {
+            return false;
+        }
+
         if (! $this->relationLoaded('walletTransactions')) {
             return null;
         }

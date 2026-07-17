@@ -211,6 +211,7 @@ Route::prefix('v1')->group(function (): void {
             [TournamentRegistrationController::class, 'upsert']
         );
         Route::post('/tournaments/{tournament}/players', [TournamentPlayerController::class, 'store']);
+        Route::post('/tournaments/{tournament}/guest-players', [TournamentPlayerController::class, 'storeGuest']);
         Route::put('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'update']);
         Route::patch('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'update']);
         Route::delete('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'destroy']);

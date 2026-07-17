@@ -131,8 +131,8 @@ class EliminationStandingsService
 
         if ($inactiveIds !== []) {
             usort($inactiveIds, static function (int $aId, int $bId) use ($participants): int {
-                $aName = (string) data_get($participants[$aId], 'playerProfile.blader_name', '');
-                $bName = (string) data_get($participants[$bId], 'playerProfile.blader_name', '');
+                $aName = $participants[$aId]->displayName();
+                $bName = $participants[$bId]->displayName();
 
                 return strcasecmp($aName, $bName);
             });
@@ -465,8 +465,10 @@ class EliminationStandingsService
             'rank' => $rank,
             'participant_id' => (int) $participant->id,
             'participant' => $participant,
-            'participant_name' => data_get($participant, 'playerProfile.blader_name', '-'),
-            'challonge_user' => data_get($participant, 'playerProfile.blader_name', '-'),
+            'participant_name' => $participant->displayName(),
+            'challonge_user' => $participant->displayName(),
+            'participant_type' => $participant->participant_type ?? TournamentPlayer::PARTICIPANT_REGISTERED,
+            'is_guest' => $participant->isGuest(),
             'match_history' => $isInactive ? '-' : $history,
             'wins' => $isInactive ? 0 : (int) ($stats['wins'] ?? 0),
             'losses' => $isInactive ? 0 : (int) ($stats['losses'] ?? 0),

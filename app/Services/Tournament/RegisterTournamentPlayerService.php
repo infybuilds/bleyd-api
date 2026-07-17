@@ -74,9 +74,23 @@ class RegisterTournamentPlayerService
             ]);
         }
 
+        $normalizedTargetName = TournamentPlayer::normalizeDisplayName((string) $targetProfile->blader_name);
+        $guestNameConflict = TournamentPlayer::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('participant_type', TournamentPlayer::PARTICIPANT_GUEST)
+            ->where('guest_blader_name_normalized', $normalizedTargetName)
+            ->exists();
+
+        if ($guestNameConflict) {
+            throw ValidationException::withMessages([
+                'user_id' => ['That blader name is already used by a guest in this tournament.'],
+            ]);
+        }
+
         $payload['tournament_id'] = $tournament->id;
         $payload['user_id'] = $targetOwner->id;
         $payload['player_profile_id'] = $targetProfileId;
+        $payload['participant_type'] = TournamentPlayer::PARTICIPANT_REGISTERED;
         unset($payload['payment_proof_file'], $payload['payment_proof_path']);
 
         if (! $isOrganizer) {
@@ -126,8 +140,27 @@ class RegisterTournamentPlayerService
             $payload,
             $registration,
             $targetOwner,
+            $targetProfile,
             $tournament
         ): TournamentPlayer {
+            Tournament::query()->whereKey($tournament->id)->lockForUpdate()->firstOrFail();
+            $this->ensureTournamentHasCapacity($tournament);
+
+            $guestNameConflict = TournamentPlayer::query()
+                ->where('tournament_id', $tournament->id)
+                ->where('participant_type', TournamentPlayer::PARTICIPANT_GUEST)
+                ->where(
+                    'guest_blader_name_normalized',
+                    TournamentPlayer::normalizeDisplayName((string) $targetProfile->blader_name),
+                )
+                ->exists();
+
+            if ($guestNameConflict) {
+                throw ValidationException::withMessages([
+                    'user_id' => ['That blader name is already used by a guest in this tournament.'],
+                ]);
+            }
+
             $player = $legacyProfilelessPlayer instanceof TournamentPlayer
                 ? $this->reconcileLegacyProfilelessAccountEntry(
                     legacyPlayer: $legacyProfilelessPlayer,

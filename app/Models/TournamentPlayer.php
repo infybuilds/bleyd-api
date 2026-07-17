@@ -8,10 +8,15 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Illuminate\Support\Str;
 
 class TournamentPlayer extends Model
 {
     use HasFactory;
+
+    public const PARTICIPANT_REGISTERED = 'registered';
+
+    public const PARTICIPANT_GUEST = 'guest';
 
     // PRD-28: self-withdrawal lifecycle (request → organizer approve/decline).
     public const WITHDRAWAL_NONE = 'none';
@@ -26,6 +31,10 @@ class TournamentPlayer extends Model
         'tournament_id',
         'user_id',
         'player_profile_id',
+        'participant_type',
+        'guest_blader_name',
+        'guest_blader_name_normalized',
+        'added_by_user_id',
         'category_id',
         'group_id',
         'seed',
@@ -82,6 +91,11 @@ class TournamentPlayer extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function addedByUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'added_by_user_id');
     }
 
     public function playerProfile(): BelongsTo
@@ -141,5 +155,28 @@ class TournamentPlayer extends Model
     public function placements(): HasMany
     {
         return $this->hasMany(TournamentResult::class, 'participant_id');
+    }
+
+    public function isGuest(): bool
+    {
+        return $this->participant_type === self::PARTICIPANT_GUEST;
+    }
+
+    public function displayName(): string
+    {
+        $name = $this->isGuest()
+            ? $this->guest_blader_name
+            : $this->playerProfile?->blader_name;
+
+        if (is_string($name) && trim($name) !== '') {
+            return trim($name);
+        }
+
+        return 'Blader #'.$this->getKey();
+    }
+
+    public static function normalizeDisplayName(string $name): string
+    {
+        return Str::lower(Str::squish($name));
     }
 }

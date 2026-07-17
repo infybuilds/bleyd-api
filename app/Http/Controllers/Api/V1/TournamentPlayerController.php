@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Concerns\AuthorizesTournamentManagement;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\StoreGuestTournamentPlayerRequest;
 use App\Http\Requests\Api\V1\StoreTournamentPlayerRequest;
 use App\Http\Requests\Api\V1\UpdateTournamentPlayerRequest;
 use App\Http\Resources\Api\V1\TournamentPlayerResource;
@@ -12,6 +13,7 @@ use App\Models\TournamentPlayer;
 use App\Models\User;
 use App\Models\WalletTransaction;
 use App\Services\Auth\ActivePlayerProfileResolver;
+use App\Services\Tournament\AddGuestTournamentPlayerService;
 use App\Services\Tournament\RegisterTournamentPlayerService;
 use App\Services\Tournament\TournamentParticipationGateService;
 use App\Services\Wallet\WalletMoney;
@@ -29,6 +31,7 @@ class TournamentPlayerController extends Controller
 
     public function __construct(
         private readonly ActivePlayerProfileResolver $activePlayerProfileResolver,
+        private readonly AddGuestTournamentPlayerService $addGuestTournamentPlayerService,
         private readonly RegisterTournamentPlayerService $registerTournamentPlayerService,
         private readonly TournamentParticipationGateService $tournamentParticipationGateService,
         private readonly WalletService $walletService,
@@ -83,6 +86,23 @@ class TournamentPlayerController extends Controller
             ->setStatusCode(Response::HTTP_CREATED);
     }
 
+    public function storeGuest(StoreGuestTournamentPlayerRequest $request, Tournament $tournament): JsonResponse
+    {
+        $actor = $request->user();
+        abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
+
+        $player = $this->addGuestTournamentPlayerService->handle(
+            tournament: $tournament,
+            actor: $actor,
+            activeProfile: $this->activePlayerProfileResolver->resolveForRequest($request),
+            payload: $request->validated(),
+        );
+
+        return (new TournamentPlayerResource($player))
+            ->response()
+            ->setStatusCode(Response::HTTP_CREATED);
+    }
+
     public function show(Tournament $tournament, TournamentPlayer $player): TournamentPlayerResource
     {
         $player = $this->resolveTournamentPlayer($tournament, $player);
@@ -128,6 +148,17 @@ class TournamentPlayerController extends Controller
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
 
+        if ($player->isGuest()) {
+            $this->addGuestTournamentPlayerService->remove(
+                tournament: $tournament,
+                actor: $actor,
+                activeProfile: $this->activePlayerProfileResolver->resolveForRequest($request),
+                player: $player,
+            );
+
+            return response()->noContent();
+        }
+
         // PRD-28: direct removal is organizer-only. Players self-exit via the withdrawal-request
         // flow (POST .../withdrawal-request → organizer approval), not an instant delete+refund.
         abort_if(
@@ -169,6 +200,7 @@ class TournamentPlayerController extends Controller
         );
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
+        $this->ensureRegisteredParticipant($player);
 
         $this->refundTournamentRegistrationFeeIfCharged($tournament, $player);
 
@@ -188,6 +220,7 @@ class TournamentPlayerController extends Controller
         $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
+        $this->ensureRegisteredParticipant($player);
 
         abort_if(
             (int) $activeProfile->id !== (int) $player->player_profile_id,
@@ -223,6 +256,7 @@ class TournamentPlayerController extends Controller
         $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
+        $this->ensureRegisteredParticipant($player);
 
         abort_if(
             (int) $activeProfile->id !== (int) $player->player_profile_id,
@@ -257,6 +291,7 @@ class TournamentPlayerController extends Controller
         );
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
+        $this->ensureRegisteredParticipant($player);
 
         if ($player->withdrawal_status !== TournamentPlayer::WITHDRAWAL_REQUESTED) {
             throw ValidationException::withMessages([
@@ -286,6 +321,7 @@ class TournamentPlayerController extends Controller
         );
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
+        $this->ensureRegisteredParticipant($player);
 
         if ($player->withdrawal_status !== TournamentPlayer::WITHDRAWAL_REQUESTED) {
             throw ValidationException::withMessages([
@@ -356,6 +392,7 @@ class TournamentPlayerController extends Controller
         $activeProfile = $this->activePlayerProfileResolver->resolveForRequest($request);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
+        $this->ensureRegisteredParticipant($player);
         abort_if(
             (int) $activeProfile->id !== (int) $player->player_profile_id,
             Response::HTTP_FORBIDDEN,
@@ -390,6 +427,7 @@ class TournamentPlayerController extends Controller
         ]);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
+        $this->ensureRegisteredParticipant($player);
 
         if ($player->status !== 'pending') {
             throw ValidationException::withMessages([
@@ -416,6 +454,7 @@ class TournamentPlayerController extends Controller
         abort_if(! $actor, Response::HTTP_UNAUTHORIZED);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
+        $this->ensureRegisteredParticipant($player);
 
         abort_if(
             (int) $player->user_id !== (int) $actor->id,
@@ -501,6 +540,7 @@ class TournamentPlayerController extends Controller
         ]);
 
         $player = $this->resolveTournamentPlayer($tournament, $player);
+        $this->ensureRegisteredParticipant($player);
 
         if ($player->status !== 'pending') {
             throw ValidationException::withMessages([
@@ -556,5 +596,14 @@ class TournamentPlayerController extends Controller
         abort_if((int) $player->tournament_id !== (int) $tournament->id, Response::HTTP_NOT_FOUND);
 
         return $player;
+    }
+
+    private function ensureRegisteredParticipant(TournamentPlayer $player): void
+    {
+        if ($player->isGuest()) {
+            throw ValidationException::withMessages([
+                'participant_type' => ['This action is only available to registered Bleyd players.'],
+            ]);
+        }
     }
 }

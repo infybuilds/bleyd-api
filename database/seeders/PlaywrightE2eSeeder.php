@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\Battle;
 use App\Models\Tournament;
+use App\Models\TournamentPlayer;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Database\Seeder;
@@ -24,6 +25,7 @@ class PlaywrightE2eSeeder extends Seeder
     public function run(): void
     {
         $this->call([
+            LegacyPhLocationsSeeder::class,
             RbacSeeder::class,
             TestUsersSeeder::class,
             RankingSeeder::class,
@@ -63,6 +65,7 @@ class PlaywrightE2eSeeder extends Seeder
 
         $playerOneProfile = $profileSync->ensureAccountProfileFor($playerOne);
         $playerTwoProfile = $profileSync->ensureAccountProfileFor($playerTwo);
+        $profileSync->ensureAccountProfileFor($organizer);
 
         Battle::query()->updateOrCreate(
             ['battle_code' => self::HISTORICAL_BATTLE_CODE],
@@ -95,6 +98,74 @@ class PlaywrightE2eSeeder extends Seeder
                 'title' => 'E2E Broken Banner Cup',
                 'status' => 'registration_open',
                 'banner_path' => 'tournament-banners/e2e/does-not-exist.png',
+            ],
+        );
+
+        $guestDraft = Tournament::query()->updateOrCreate(
+            ['slug' => 'e2e-guest-draft'],
+            [
+                'organizer_user_id' => $organizer->id,
+                'title' => 'E2E Guest Draft Cup',
+                'status' => 'draft',
+                'max_players' => 4,
+            ],
+        );
+
+        $duplicateTournament = Tournament::query()->updateOrCreate(
+            ['slug' => 'e2e-guest-duplicate'],
+            [
+                'organizer_user_id' => $organizer->id,
+                'title' => 'E2E Guest Duplicate Cup',
+                'status' => 'draft',
+                'max_players' => 4,
+            ],
+        );
+        $this->seedGuest($duplicateTournament, $organizer, 'Existing Walk-in');
+
+        $fullTournament = Tournament::query()->updateOrCreate(
+            ['slug' => 'e2e-guest-full'],
+            [
+                'organizer_user_id' => $organizer->id,
+                'title' => 'E2E Full Guest Cup',
+                'status' => 'draft',
+                'max_players' => 1,
+            ],
+        );
+        $this->seedGuest($fullTournament, $organizer, 'Capacity Guest');
+
+        $completedTournament = Tournament::query()->updateOrCreate(
+            ['slug' => 'e2e-guest-completed'],
+            [
+                'organizer_user_id' => $organizer->id,
+                'title' => 'E2E Completed Guest Cup',
+                'status' => 'completed',
+            ],
+        );
+        $completedGuest = $this->seedGuest($completedTournament, $organizer, 'Completed Guest');
+        $completedGuest->update([
+            'wins' => 2,
+            'losses' => 1,
+            'draws' => 0,
+            'score' => 2,
+        ]);
+    }
+
+    private function seedGuest(Tournament $tournament, User $organizer, string $name): TournamentPlayer
+    {
+        return TournamentPlayer::query()->updateOrCreate(
+            [
+                'tournament_id' => $tournament->id,
+                'guest_blader_name_normalized' => TournamentPlayer::normalizeDisplayName($name),
+            ],
+            [
+                'user_id' => null,
+                'player_profile_id' => null,
+                'participant_type' => TournamentPlayer::PARTICIPANT_GUEST,
+                'guest_blader_name' => $name,
+                'added_by_user_id' => $organizer->id,
+                'status' => 'active',
+                'checked_in_at' => now(),
+                'checked_in_by' => $organizer->id,
             ],
         );
     }

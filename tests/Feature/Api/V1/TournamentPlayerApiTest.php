@@ -7,6 +7,7 @@ use App\Models\Tournament;
 use App\Models\TournamentCategory;
 use App\Models\TournamentPlayer;
 use App\Models\TournamentRegistration;
+use App\Models\TournamentRound;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -405,6 +406,59 @@ class TournamentPlayerApiTest extends TestCase
         $this->assertDatabaseMissing('tournament_players', [
             'id' => $player->id,
         ]);
+    }
+
+    public function test_organizer_cannot_remove_registered_player_after_bracket_generation_or_tournament_start(): void
+    {
+        $organizer = User::factory()->create();
+        Sanctum::actingAs($organizer);
+
+        foreach (['ongoing', 'completed'] as $status) {
+            $playerUser = User::factory()->create();
+            $profile = $this->accountProfileFor($playerUser);
+            $tournament = Tournament::query()->create([
+                'organizer_user_id' => $organizer->id,
+                'title' => "{$status} Removal Guard Cup",
+                'status' => $status,
+            ]);
+            $player = TournamentPlayer::query()->create([
+                'tournament_id' => $tournament->id,
+                'user_id' => $playerUser->id,
+                'player_profile_id' => $profile->id,
+                'status' => 'active',
+            ]);
+
+            $this->deleteJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}")
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors('status');
+
+            $this->assertDatabaseHas('tournament_players', ['id' => $player->id]);
+        }
+
+        $playerUser = User::factory()->create();
+        $profile = $this->accountProfileFor($playerUser);
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Generated Bracket Removal Guard Cup',
+            'status' => 'registration_closed',
+        ]);
+        $player = TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $playerUser->id,
+            'player_profile_id' => $profile->id,
+            'status' => 'active',
+        ]);
+        TournamentRound::query()->create([
+            'tournament_id' => $tournament->id,
+            'round_number' => 1,
+            'bracket_type' => 'single_elimination',
+        ]);
+
+        $this->deleteJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('status');
+
+        $this->assertDatabaseHas('tournament_players', ['id' => $player->id]);
     }
 
     public function test_player_resource_shape_is_stable(): void

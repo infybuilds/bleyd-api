@@ -4,7 +4,10 @@ namespace Database\Seeders;
 
 use App\Models\Battle;
 use App\Models\Tournament;
+use App\Models\TournamentMatch;
 use App\Models\TournamentPlayer;
+use App\Models\TournamentRound;
+use App\Models\TournamentStation;
 use App\Models\User;
 use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Database\Seeder;
@@ -148,6 +151,90 @@ class PlaywrightE2eSeeder extends Seeder
             'draws' => 0,
             'score' => 2,
         ]);
+        TournamentPlayer::query()->updateOrCreate(
+            [
+                'tournament_id' => $completedTournament->id,
+                'player_profile_id' => $playerOneProfile->id,
+            ],
+            [
+                'user_id' => $playerOne->id,
+                'participant_type' => TournamentPlayer::PARTICIPANT_REGISTERED,
+                'status' => 'active',
+                'checked_in_at' => now(),
+                'checked_in_by' => $organizer->id,
+            ],
+        );
+
+        $manualStationTournament = Tournament::query()->updateOrCreate(
+            ['slug' => 'e2e-manual-station'],
+            [
+                'organizer_user_id' => $organizer->id,
+                'title' => 'E2E Manual Station Cup',
+                'status' => 'ongoing',
+                'auto_assign_stations' => false,
+            ],
+        );
+        $manualStationPlayerOne = $this->seedRegisteredPlayer(
+            $manualStationTournament,
+            $playerOne,
+            $playerOneProfile->id,
+            $organizer,
+        );
+        $manualStationPlayerTwo = $this->seedRegisteredPlayer(
+            $manualStationTournament,
+            $playerTwo,
+            $playerTwoProfile->id,
+            $organizer,
+        );
+        $manualStationRound = TournamentRound::query()->updateOrCreate(
+            [
+                'tournament_id' => $manualStationTournament->id,
+                'round_number' => 1,
+            ],
+            ['bracket_type' => 'single_elimination'],
+        );
+        TournamentMatch::query()->updateOrCreate(
+            [
+                'tournament_id' => $manualStationTournament->id,
+                'round_id' => $manualStationRound->id,
+                'match_number' => 1,
+            ],
+            [
+                'participant1_id' => $manualStationPlayerOne->id,
+                'participant2_id' => $manualStationPlayerTwo->id,
+                'status' => 'pending',
+                'is_bye' => false,
+                'station_id' => null,
+            ],
+        );
+        TournamentStation::query()->updateOrCreate(
+            [
+                'tournament_id' => $manualStationTournament->id,
+                'name' => 'Manual Station',
+            ],
+            ['is_active' => true],
+        );
+    }
+
+    private function seedRegisteredPlayer(
+        Tournament $tournament,
+        User $player,
+        int $playerProfileId,
+        User $organizer,
+    ): TournamentPlayer {
+        return TournamentPlayer::query()->updateOrCreate(
+            [
+                'tournament_id' => $tournament->id,
+                'player_profile_id' => $playerProfileId,
+            ],
+            [
+                'user_id' => $player->id,
+                'participant_type' => TournamentPlayer::PARTICIPANT_REGISTERED,
+                'status' => 'active',
+                'checked_in_at' => now(),
+                'checked_in_by' => $organizer->id,
+            ],
+        );
     }
 
     private function seedGuest(Tournament $tournament, User $organizer, string $name): TournamentPlayer

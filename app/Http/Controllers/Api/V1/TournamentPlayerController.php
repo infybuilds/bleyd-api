@@ -179,9 +179,39 @@ class TournamentPlayerController extends Controller
     private function removeAndRefund(Tournament $tournament, TournamentPlayer $player): void
     {
         DB::transaction(function () use ($tournament, $player): void {
-            $this->refundTournamentRegistrationFeeIfCharged($tournament, $player);
-            $player->delete();
+            $lockedTournament = Tournament::query()
+                ->whereKey($tournament->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+            $lockedPlayer = TournamentPlayer::query()
+                ->whereKey($player->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            abort_if(
+                (int) $lockedPlayer->tournament_id !== (int) $lockedTournament->id,
+                Response::HTTP_NOT_FOUND,
+            );
+
+            $this->ensureRosterRemovalAllowed($lockedTournament);
+            $this->refundTournamentRegistrationFeeIfCharged($lockedTournament, $lockedPlayer);
+            $lockedPlayer->delete();
         });
+    }
+
+    private function ensureRosterRemovalAllowed(Tournament $tournament): void
+    {
+        if (! in_array($tournament->status, ['draft', 'registration_open', 'registration_closed'], true)) {
+            throw ValidationException::withMessages([
+                'status' => ['Bladers cannot be removed after the tournament has started.'],
+            ]);
+        }
+
+        if ($tournament->rounds()->exists() || $tournament->matches()->exists()) {
+            throw ValidationException::withMessages([
+                'status' => ['Bladers cannot be removed after bracket generation.'],
+            ]);
+        }
     }
 
     /**

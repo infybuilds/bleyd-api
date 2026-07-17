@@ -32,7 +32,10 @@ class PayMongoWebhookController extends Controller
         abort_if(! $isVerified, Response::HTTP_UNAUTHORIZED, 'Invalid PayMongo webhook signature.');
 
         $payload = $request->all();
-        $this->walletService->processPayMongoWebhook(is_array($payload) ? $payload : []);
+        $this->walletService->processPayMongoWebhookEvent(
+            $rawBody,
+            is_array($payload) ? $payload : []
+        );
 
         logger()->info('PayMongo webhook processed', [
             'event_type' => (string) data_get($payload, 'data.attributes.type', data_get($payload, 'data.type', data_get($payload, 'type', ''))),

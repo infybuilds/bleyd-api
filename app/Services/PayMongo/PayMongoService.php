@@ -12,7 +12,7 @@ class PayMongoService
      * @param  array<string, mixed>  $attributes
      * @return array<string, mixed>
      */
-    public function createCheckoutSession(array $attributes): array
+    public function createCheckoutSession(array $attributes, string $idempotencyKey): array
     {
         $secretKey = (string) config('services.paymongo.secret_key');
 
@@ -27,6 +27,9 @@ class PayMongoService
                 ->acceptJson()
                 ->asJson()
                 ->withBasicAuth($secretKey, '')
+                ->withHeader('Idempotency-Key', $idempotencyKey)
+                ->connectTimeout(5)
+                ->timeout(20)
                 ->post('/checkout_sessions', [
                     'data' => [
                         'attributes' => $attributes,

@@ -8,9 +8,13 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class WalletTopUp extends Model
 {
     public const STATUS_PENDING = 'pending';
+
     public const STATUS_PAID = 'paid';
+
     public const STATUS_FAILED = 'failed';
+
     public const STATUS_EXPIRED = 'expired';
+
     public const STATUS_CANCELLED = 'cancelled';
 
     protected $fillable = [
@@ -21,7 +25,9 @@ class WalletTopUp extends Model
         'status',
         'reference',
         'provider',
+        'idempotency_key',
         'provider_checkout_id',
+        'checkout_url',
         'provider_payment_id',
         'provider_payload',
         'paid_at',

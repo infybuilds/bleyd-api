@@ -24,7 +24,7 @@ class WalletTopUpResource extends JsonResource
             'provider' => $this->provider,
             'provider_checkout_id' => $this->provider_checkout_id,
             'provider_payment_id' => $this->provider_payment_id,
-            'checkout_url' => $this->checkout_url ?? null,
+            'checkout_url' => $this->checkout_url,
             'paid_at' => $this->paid_at,
             'user' => $this->whenLoaded('user', function (): ?array {
                 if (! $this->user) {

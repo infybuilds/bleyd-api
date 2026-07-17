@@ -2,6 +2,7 @@
 
 namespace App\Services\Wallet;
 
+use App\Models\PayMongoWebhookEvent;
 use App\Models\TournamentPlayer;
 use App\Models\User;
 use App\Models\Wallet;
@@ -19,6 +20,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use RuntimeException;
+use Throwable;
 
 class WalletService
 {
@@ -756,6 +759,7 @@ class WalletService
     public function createTopUpCheckout(User $actor, array $payload): WalletTopUp
     {
         $amountPhpMinor = WalletMoney::decimalToMinor($payload['amount_php']);
+        $idempotencyKey = trim((string) $payload['idempotency_key']);
         $minimumTopUpPhpMinor = $this->minimumTopUpPhpMinor();
 
         if ($amountPhpMinor < $minimumTopUpPhpMinor) {
@@ -767,18 +771,47 @@ class WalletService
         }
 
         $wallet = $this->walletFor($actor);
+        $reference = $this->reference('BLEYDPH');
+        $now = now();
 
-        $topUp = DB::transaction(function () use ($actor, $wallet, $amountPhpMinor): WalletTopUp {
-            return WalletTopUp::query()->create([
+        $topUp = DB::transaction(function () use ($actor, $wallet, $amountPhpMinor, $idempotencyKey, $reference, $now): WalletTopUp {
+            WalletTopUp::query()->insertOrIgnore([
                 'user_id' => $actor->id,
                 'wallet_id' => $wallet->id,
                 'amount_php_minor' => $amountPhpMinor,
                 'amount_bz_minor' => $amountPhpMinor,
                 'status' => WalletTopUp::STATUS_PENDING,
-                'reference' => $this->reference('BLEYDPH'),
+                'reference' => $reference,
                 'provider' => 'paymongo',
-            ])->fresh(['user', 'wallet']);
+                'idempotency_key' => $idempotencyKey,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            $lockedTopUp = WalletTopUp::query()
+                ->where('user_id', $actor->id)
+                ->where('idempotency_key', $idempotencyKey)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ((int) $lockedTopUp->amount_php_minor !== $amountPhpMinor) {
+                throw ValidationException::withMessages([
+                    'idempotency_key' => ['This idempotency key was already used for a different top-up amount.'],
+                ]);
+            }
+
+            return $lockedTopUp->load(['user', 'wallet']);
         });
+
+        if ($topUp->status === WalletTopUp::STATUS_PAID || trim((string) $topUp->checkout_url) !== '') {
+            return $topUp;
+        }
+
+        if ($topUp->status !== WalletTopUp::STATUS_PENDING) {
+            throw ValidationException::withMessages([
+                'idempotency_key' => ['This top-up attempt is already closed. Start a new attempt with a new idempotency key.'],
+            ]);
+        }
 
         try {
             $response = $this->payMongoService->createCheckoutSession([
@@ -798,24 +831,49 @@ class WalletService
                     'wallet_top_up_id' => $topUp->id,
                     'user_id' => $actor->id,
                 ],
-            ]);
+            ], $idempotencyKey);
         } catch (ValidationException $exception) {
-            $topUp->update([
-                'status' => WalletTopUp::STATUS_FAILED,
-                'provider_payload' => ['error' => $exception->errors()],
-            ]);
+            DB::transaction(function () use ($topUp, $exception): void {
+                $lockedTopUp = WalletTopUp::query()->whereKey($topUp->id)->lockForUpdate()->firstOrFail();
+
+                if ($lockedTopUp->status !== WalletTopUp::STATUS_PAID) {
+                    $lockedTopUp->update([
+                        'status' => WalletTopUp::STATUS_FAILED,
+                        'provider_payload' => ['error' => $exception->errors()],
+                    ]);
+                }
+            });
 
             throw $exception;
         }
 
         $attributes = (array) ($response['data']['attributes'] ?? []);
-        $topUp = $topUp->fresh(['user', 'wallet']);
-        $topUp->fill([
-            'provider_checkout_id' => (string) ($response['data']['id'] ?? ''),
-            'provider_payload' => $response,
-        ])->save();
+        $providerCheckoutId = trim((string) ($response['data']['id'] ?? ''));
+        $checkoutUrl = trim((string) ($attributes['checkout_url'] ?? ''));
 
-        $topUp->checkout_url = (string) ($attributes['checkout_url'] ?? '');
+        if ($providerCheckoutId === '' || $checkoutUrl === '') {
+            throw new RuntimeException('PayMongo returned an incomplete checkout session response.');
+        }
+
+        $topUp = DB::transaction(function () use ($topUp, $providerCheckoutId, $checkoutUrl, $response): WalletTopUp {
+            $lockedTopUp = WalletTopUp::query()->whereKey($topUp->id)->lockForUpdate()->firstOrFail();
+
+            if (
+                trim((string) $lockedTopUp->provider_checkout_id) !== ''
+                && $lockedTopUp->provider_checkout_id !== $providerCheckoutId
+            ) {
+                throw new RuntimeException('PayMongo returned a different checkout for the same idempotency key.');
+            }
+
+            $lockedTopUp->provider_checkout_id = $providerCheckoutId;
+            $lockedTopUp->checkout_url = $checkoutUrl;
+            if ($lockedTopUp->status !== WalletTopUp::STATUS_PAID) {
+                $lockedTopUp->provider_payload = $response;
+            }
+            $lockedTopUp->save();
+
+            return $lockedTopUp->load(['user', 'wallet']);
+        });
 
         return $topUp;
     }
@@ -866,7 +924,65 @@ class WalletService
     /**
      * @param  array<string, mixed>  $payload
      */
-    public function processPayMongoWebhook(array $payload): void
+    public function processPayMongoWebhookEvent(string $rawBody, array $payload): void
+    {
+        $eventId = $this->payMongoWebhookEventId($rawBody, $payload);
+        $eventType = (string) data_get($payload, 'data.attributes.type', data_get($payload, 'data.type', data_get($payload, 'type', '')));
+
+        try {
+            DB::transaction(function () use ($eventId, $eventType, $payload): void {
+                $now = now();
+                PayMongoWebhookEvent::query()->insertOrIgnore([
+                    'event_id' => $eventId,
+                    'event_type' => $eventType !== '' ? $eventType : null,
+                    'status' => PayMongoWebhookEvent::STATUS_PENDING,
+                    'attempts' => 0,
+                    'payload' => json_encode($payload, JSON_THROW_ON_ERROR),
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+
+                $event = PayMongoWebhookEvent::query()
+                    ->where('event_id', $eventId)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                if ($event->status === PayMongoWebhookEvent::STATUS_PROCESSED) {
+                    return;
+                }
+
+                $event->attempts++;
+                $event->payload = $payload;
+                $event->last_error = null;
+                $event->save();
+
+                $this->processPayMongoWebhook($payload);
+
+                $event->status = PayMongoWebhookEvent::STATUS_PROCESSED;
+                $event->processed_at = now();
+                $event->save();
+            });
+        } catch (Throwable $exception) {
+            DB::transaction(function () use ($eventId, $eventType, $payload, $exception): void {
+                $event = PayMongoWebhookEvent::query()
+                    ->firstOrNew(['event_id' => $eventId]);
+                $event->event_type = $eventType !== '' ? $eventType : null;
+                $event->status = PayMongoWebhookEvent::STATUS_FAILED;
+                $event->attempts = max(1, (int) $event->attempts + 1);
+                $event->payload = $payload;
+                $event->last_error = Str::limit($exception->getMessage(), 2000, '');
+                $event->processed_at = null;
+                $event->save();
+            });
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function processPayMongoWebhook(array $payload): void
     {
         $checkoutResource = $this->checkoutSessionResourceFromWebhookPayload($payload);
         $eventType = (string) data_get($payload, 'data.attributes.type', data_get($payload, 'data.type', data_get($payload, 'type', '')));
@@ -893,32 +1009,25 @@ class WalletService
             'status' => $checkoutStatus,
         ]);
 
-        if ($eventType === 'checkout_session' && $checkoutStatus === 'succeeded') {
-            $checkoutTopUp = $this->findTopUpFromWebhookPayload($payload, $checkoutResource);
+        $isPaid = $eventType === 'checkout_session.payment.paid'
+            || ($eventType === 'checkout_session' && ($checkoutStatus === 'succeeded' || $checkoutPaidAt !== null));
+        $terminalStatus = match ($eventType) {
+            'checkout_session.expired' => WalletTopUp::STATUS_EXPIRED,
+            'checkout_session.payment.cancelled' => WalletTopUp::STATUS_CANCELLED,
+            'checkout_session.payment.failed' => WalletTopUp::STATUS_FAILED,
+            default => match ($checkoutStatus) {
+                'expired' => WalletTopUp::STATUS_EXPIRED,
+                'cancelled' => WalletTopUp::STATUS_CANCELLED,
+                'failed' => WalletTopUp::STATUS_FAILED,
+                default => null,
+            },
+        };
 
-            if (! $checkoutTopUp) {
-                logger()->warning('PayMongo webhook checkout session could not be matched to a top-up', [
-                    'event_type' => $eventType,
-                    'checkout_id' => (string) data_get($checkoutResource, 'id', ''),
-                    'reference_number' => (string) data_get($checkoutResource, 'attributes.reference_number', data_get($checkoutResource, 'metadata.reference', '')),
-                ]);
-
-                return;
-            }
-
-            if (in_array($checkoutTopUp->status, [WalletTopUp::STATUS_PAID, WalletTopUp::STATUS_FAILED, WalletTopUp::STATUS_EXPIRED, WalletTopUp::STATUS_CANCELLED], true)) {
-                $checkoutTopUp->provider_payload = $payload;
-                $checkoutTopUp->save();
-
-                return;
-            }
-
-            $this->markTopUpPaid($checkoutTopUp, $payload);
-
+        if (! $isPaid && $terminalStatus === null) {
             return;
         }
 
-        $checkoutTopUp = $this->findTopUpFromWebhookPayload($payload);
+        $checkoutTopUp = $this->findTopUpFromWebhookPayload($payload, $checkoutResource);
 
         if (! $checkoutTopUp) {
             logger()->warning('PayMongo webhook could not be matched to a top-up', [
@@ -927,35 +1036,29 @@ class WalletService
                 'reference_number' => (string) data_get($checkoutResource, 'attributes.reference_number', data_get($checkoutResource, 'metadata.reference', '')),
             ]);
 
-            return;
+            throw new RuntimeException('PayMongo webhook could not be matched to a local top-up.');
         }
 
-        if (in_array($checkoutTopUp->status, [WalletTopUp::STATUS_PAID, WalletTopUp::STATUS_FAILED, WalletTopUp::STATUS_EXPIRED, WalletTopUp::STATUS_CANCELLED], true)) {
-            $checkoutTopUp->provider_payload = $payload;
-            $checkoutTopUp->save();
+        DB::transaction(function () use ($checkoutTopUp, $payload, $isPaid, $terminalStatus): void {
+            $lockedTopUp = WalletTopUp::query()
+                ->whereKey($checkoutTopUp->id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-            return;
-        }
+            if ($isPaid) {
+                $this->markLockedTopUpPaid($lockedTopUp, $payload);
 
-        if ($eventType === 'checkout_session.payment.paid') {
-            $this->markTopUpPaid($checkoutTopUp, $payload);
+                return;
+            }
 
-            return;
-        }
+            if ($lockedTopUp->status === WalletTopUp::STATUS_PAID) {
+                return;
+            }
 
-        if (in_array($eventType, ['checkout_session.expired', 'checkout_session.payment.failed', 'checkout_session.payment.cancelled'], true)) {
-            $checkoutTopUp->status = match ($eventType) {
-                'checkout_session.expired' => WalletTopUp::STATUS_EXPIRED,
-                'checkout_session.payment.cancelled' => WalletTopUp::STATUS_CANCELLED,
-                default => WalletTopUp::STATUS_FAILED,
-            };
-            $checkoutTopUp->provider_payload = $payload;
-            $checkoutTopUp->save();
-        }
-
-        if ($eventType === 'checkout_session' && $checkoutPaidAt !== null) {
-            $this->markTopUpPaid($checkoutTopUp, $payload);
-        }
+            $lockedTopUp->status = $terminalStatus;
+            $lockedTopUp->provider_payload = $payload;
+            $lockedTopUp->save();
+        });
     }
 
     /**
@@ -1229,82 +1332,100 @@ class WalletService
         return $reference;
     }
 
-    private function markTopUpPaid(WalletTopUp $topUp, array $payload): void
+    /**
+     * The caller must hold a row lock on the top-up inside a database transaction.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function markLockedTopUpPaid(WalletTopUp $lockedTopUp, array $payload): void
     {
-        DB::transaction(function () use ($topUp, $payload): void {
-            $checkoutResource = $this->checkoutSessionResourceFromWebhookPayload($payload);
-            $lockedTopUp = WalletTopUp::query()
-                ->whereKey($topUp->id)
-                ->lockForUpdate()
-                ->firstOrFail();
+        $checkoutResource = $this->checkoutSessionResourceFromWebhookPayload($payload);
 
-            if ($lockedTopUp->status === WalletTopUp::STATUS_PAID) {
-                $lockedTopUp->provider_payload = $payload;
-                $lockedTopUp->save();
-
-                return;
-            }
-
-            $wallet = Wallet::query()
-                ->whereKey($lockedTopUp->wallet_id)
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            $before = $wallet->balance_bz_minor;
-            $after = $before + $lockedTopUp->amount_bz_minor;
-
-            $wallet->balance_bz_minor = $after;
-            $wallet->save();
-
-            WalletTransaction::query()->create([
-                'wallet_id' => $wallet->id,
-                'user_id' => $lockedTopUp->user_id,
-                'actor_user_id' => null,
-                'type' => WalletTransaction::TYPE_CREDIT,
-                'category' => WalletTransaction::CATEGORY_TOP_UP,
-                'amount_bz_minor' => $lockedTopUp->amount_bz_minor,
-                'balance_before_bz_minor' => $before,
-                'balance_after_bz_minor' => $after,
-                'source_type' => WalletTopUp::class,
-                'source_id' => $lockedTopUp->id,
-                'reference' => $this->reference('BLEYDPH'),
-                'notes' => 'PayMongo top-up credited.',
-            ]);
-
-            $lockedTopUp->status = WalletTopUp::STATUS_PAID;
-            $lockedTopUp->paid_at = now();
+        if ($lockedTopUp->status === WalletTopUp::STATUS_PAID) {
             $lockedTopUp->provider_payload = $payload;
-            $lockedTopUp->provider_payment_id = (string) (
-                data_get($checkoutResource, 'attributes.payments.0.id')
-                ?? data_get($checkoutResource, 'attributes.payment_intent.payments.0.id')
-                ?? data_get($checkoutResource, 'payments.0.id')
-                ?? data_get($checkoutResource, 'attributes.data.id')
-                ?? data_get($checkoutResource, 'data.id')
-                ?? data_get($payload, 'data.attributes.data.id')
-                ?? data_get($payload, 'data.attributes.data.attributes.payment_id')
-                ?? data_get($payload, 'data.attributes.data.attributes.payment_intent.id')
-                ?? ''
-            );
-            if ($lockedTopUp->provider_payment_id === '') {
-                $lockedTopUp->provider_payment_id = (string) (
-                    data_get($payload, 'data.attributes.payments.0.id')
-                    ?? data_get($payload, 'data.attributes.payment_intent.payments.0.id')
-                    ?? data_get($payload, 'attributes.payments.0.id')
-                    ?? data_get($payload, 'attributes.payment_intent.payments.0.id')
-                    ?? data_get($payload, 'data.payments.0.id')
-                    ?? data_get($payload, 'payments.0.id')
-                    ?? ''
-                );
-            }
             $lockedTopUp->save();
 
-            logger()->info('PayMongo top-up credited', [
-                'top_up_id' => $lockedTopUp->id,
-                'reference' => $lockedTopUp->reference,
-                'checkout_id' => $lockedTopUp->provider_checkout_id,
-                'payment_id' => $lockedTopUp->provider_payment_id,
-            ]);
-        });
+            return;
+        }
+
+        $wallet = Wallet::query()
+            ->whereKey($lockedTopUp->wallet_id)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        $before = $wallet->balance_bz_minor;
+        $after = $before + $lockedTopUp->amount_bz_minor;
+
+        $wallet->balance_bz_minor = $after;
+        $wallet->save();
+
+        WalletTransaction::query()->create([
+            'wallet_id' => $wallet->id,
+            'user_id' => $lockedTopUp->user_id,
+            'actor_user_id' => null,
+            'type' => WalletTransaction::TYPE_CREDIT,
+            'category' => WalletTransaction::CATEGORY_TOP_UP,
+            'amount_bz_minor' => $lockedTopUp->amount_bz_minor,
+            'balance_before_bz_minor' => $before,
+            'balance_after_bz_minor' => $after,
+            'source_type' => WalletTopUp::class,
+            'source_id' => $lockedTopUp->id,
+            'reference' => $this->reference('BLEYDPH'),
+            'notes' => 'PayMongo top-up credited.',
+        ]);
+
+        $lockedTopUp->status = WalletTopUp::STATUS_PAID;
+        $lockedTopUp->paid_at = now();
+        $lockedTopUp->provider_payload = $payload;
+        $lockedTopUp->provider_payment_id = (string) (
+            data_get($checkoutResource, 'attributes.payments.0.id')
+            ?? data_get($checkoutResource, 'attributes.payment_intent.payments.0.id')
+            ?? data_get($checkoutResource, 'payments.0.id')
+            ?? data_get($checkoutResource, 'attributes.data.id')
+            ?? data_get($checkoutResource, 'data.id')
+            ?? data_get($payload, 'data.attributes.data.id')
+            ?? data_get($payload, 'data.attributes.data.attributes.payment_id')
+            ?? data_get($payload, 'data.attributes.data.attributes.payment_intent.id')
+            ?? ''
+        );
+        if ($lockedTopUp->provider_payment_id === '') {
+            $lockedTopUp->provider_payment_id = (string) (
+                data_get($payload, 'data.attributes.payments.0.id')
+                ?? data_get($payload, 'data.attributes.payment_intent.payments.0.id')
+                ?? data_get($payload, 'attributes.payments.0.id')
+                ?? data_get($payload, 'attributes.payment_intent.payments.0.id')
+                ?? data_get($payload, 'data.payments.0.id')
+                ?? data_get($payload, 'payments.0.id')
+                ?? ''
+            );
+        }
+        $lockedTopUp->save();
+
+        logger()->info('PayMongo top-up credited', [
+            'top_up_id' => $lockedTopUp->id,
+            'reference' => $lockedTopUp->reference,
+            'checkout_id' => $lockedTopUp->provider_checkout_id,
+            'payment_id' => $lockedTopUp->provider_payment_id,
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function payMongoWebhookEventId(string $rawBody, array $payload): string
+    {
+        $candidateEventId = data_get($payload, 'data.id');
+        $resourceType = data_get($payload, 'data.type');
+
+        if (
+            is_string($candidateEventId)
+            && $candidateEventId !== ''
+            && ($resourceType === 'event' || str_starts_with($candidateEventId, 'evt_'))
+        ) {
+            return $candidateEventId;
+        }
+
+        return 'payload_'.hash('sha256', $rawBody);
     }
 
     /**
@@ -1342,14 +1463,16 @@ class WalletService
             ?? data_get($checkoutResource, 'metadata.reference')
             ?? $this->findStringValue($payload, 'reference_number')
             ?? $this->findStringValue($payload, 'reference');
-        $candidateCheckoutId = data_get($checkoutResource, 'id')
-            ?? data_get($checkoutResource, 'attributes.id')
-            ?? data_get($checkoutResource, 'attributes.data.id')
-            ?? data_get($checkoutResource, 'attributes.data.attributes.id')
-            ?? $this->findStringValue($payload, 'checkout_session_id')
-            ?? $this->findStringValue($payload, 'checkout_session')
-            ?? $this->findDirectStringValue($payload, ['data', 'id'])
-            ?? $this->findDirectStringValue($payload, ['data', 'attributes', 'id']);
+        $candidateCheckoutIds = array_values(array_unique(array_filter([
+            data_get($checkoutResource, 'id'),
+            data_get($checkoutResource, 'attributes.id'),
+            data_get($checkoutResource, 'attributes.data.id'),
+            data_get($checkoutResource, 'attributes.data.attributes.id'),
+            $this->findStringValue($payload, 'checkout_session_id'),
+            $this->findStringValue($payload, 'checkout_session'),
+            $this->findDirectStringValue($payload, ['data', 'id']),
+            $this->findDirectStringValue($payload, ['data', 'attributes', 'id']),
+        ], static fn (mixed $value): bool => is_string($value) && $value !== '')));
         $candidatePaymentId = $this->findStringValue($payload, 'payment_id')
             ?? $this->findStringValue($payload, 'payment_intent_id')
             ?? data_get($checkoutResource, 'attributes.payment_intent.id')
@@ -1362,7 +1485,7 @@ class WalletService
             }
         }
 
-        if ($candidateCheckoutId !== null) {
+        foreach ($candidateCheckoutIds as $candidateCheckoutId) {
             $topUp = WalletTopUp::query()->where('provider_checkout_id', $candidateCheckoutId)->first();
             if ($topUp) {
                 return $topUp;
@@ -1412,8 +1535,8 @@ class WalletService
             }
 
             foreach ($current as $key => $value) {
-                if ($key === $needle && is_string($value) && $value !== '') {
-                    return $value;
+                if ($key === $needle && (is_string($value) || is_int($value)) && (string) $value !== '') {
+                    return (string) $value;
                 }
 
                 if (is_array($value)) {

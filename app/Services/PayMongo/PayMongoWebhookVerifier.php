@@ -9,7 +9,7 @@ class PayMongoWebhookVerifier
         $secret = (string) config('services.paymongo.webhook_secret');
 
         if ($secret === '') {
-            return true;
+            return false;
         }
 
         $signatureHeader = trim((string) $signatureHeader);
@@ -81,6 +81,7 @@ class PayMongoWebhookVerifier
                 if ($value !== '') {
                     $signatures[] = $value;
                 }
+
                 continue;
             }
 

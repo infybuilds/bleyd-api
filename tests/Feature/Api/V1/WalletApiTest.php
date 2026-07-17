@@ -9,13 +9,16 @@ use App\Models\WalletTopUp;
 use App\Models\WalletTransaction;
 use App\Models\WalletWithdrawalRequest;
 use App\Notifications\WalletWithdrawalProcessedNotification;
+use App\Services\Wallet\WalletService;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Testing\TestResponse;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -86,7 +89,7 @@ class WalletApiTest extends TestCase
 
         $this->postJson('/api/v1/wallet/top-ups', [
             'amount_php' => '25.00',
-        ])
+        ], ['Idempotency-Key' => 'wallet-minimum-zero-test-key'])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['amount_php']);
     }
@@ -108,7 +111,7 @@ class WalletApiTest extends TestCase
 
         $this->postJson('/api/v1/wallet/top-ups', [
             'amount_php' => '75.00',
-        ])
+        ], ['Idempotency-Key' => 'wallet-config-fallback-test-key'])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['amount_php']);
     }
@@ -241,18 +244,37 @@ class WalletApiTest extends TestCase
 
         Sanctum::actingAs($player);
 
+        $idempotencyKey = 'wallet-checkout-test-key-123';
+
         $this->postJson('/api/v1/wallet/top-ups', [
             'amount_php' => '500.00',
-        ])
+        ], ['Idempotency-Key' => $idempotencyKey])
             ->assertCreated()
             ->assertJsonPath('data.provider_checkout_id', 'cs_test_123')
             ->assertJsonPath('data.checkout_url', 'https://paymongo.test/checkout/cs_test_123');
 
-        Http::assertSent(function (Request $request): bool {
+        $this->postJson('/api/v1/wallet/top-ups', [
+            'amount_php' => '500.00',
+        ], ['Idempotency-Key' => $idempotencyKey])
+            ->assertCreated()
+            ->assertJsonPath('data.provider_checkout_id', 'cs_test_123')
+            ->assertJsonPath('data.checkout_url', 'https://paymongo.test/checkout/cs_test_123');
+
+        $this->assertDatabaseCount('wallet_top_ups', 1);
+        Http::assertSentCount(1);
+
+        Http::assertSent(function (Request $request) use ($idempotencyKey): bool {
             return $request->method() === 'POST'
                 && str_ends_with($request->url(), '/checkout_sessions')
+                && $request->hasHeader('Idempotency-Key', $idempotencyKey)
                 && data_get($request->data(), 'data.attributes.payment_method_types') === ['gcash', 'qrph'];
         });
+
+        $this->postJson('/api/v1/wallet/top-ups', [
+            'amount_php' => '600.00',
+        ], ['Idempotency-Key' => $idempotencyKey])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['idempotency_key']);
     }
 
     public function test_user_cannot_submit_top_up_below_configured_minimum(): void
@@ -270,9 +292,56 @@ class WalletApiTest extends TestCase
 
         $this->postJson('/api/v1/wallet/top-ups', [
             'amount_php' => '50.00',
-        ])
+        ], ['Idempotency-Key' => 'wallet-below-minimum-test-key'])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['amount_php']);
+    }
+
+    public function test_ambiguous_paymongo_connection_failure_reuses_the_pending_attempt(): void
+    {
+        config(['services.paymongo.secret_key' => 'test-secret']);
+        Http::fake([
+            '*' => Http::sequence()
+                ->pushFailedConnection('Connection timed out after PayMongo may have accepted the request.')
+                ->push([
+                    'data' => [
+                        'id' => 'cs_recovered_123',
+                        'attributes' => [
+                            'checkout_url' => 'https://paymongo.test/checkout/cs_recovered_123',
+                        ],
+                    ],
+                ]),
+        ]);
+
+        $player = User::factory()->create();
+        $payload = [
+            'amount_php' => '500.00',
+            'idempotency_key' => 'wallet-timeout-retry-test-key',
+        ];
+        $walletService = app(WalletService::class);
+
+        try {
+            $walletService->createTopUpCheckout($player, $payload);
+            $this->fail('The first PayMongo request should have failed with an ambiguous connection error.');
+        } catch (ConnectionException) {
+            $this->assertDatabaseHas('wallet_top_ups', [
+                'user_id' => $player->id,
+                'idempotency_key' => $payload['idempotency_key'],
+                'status' => WalletTopUp::STATUS_PENDING,
+                'provider_checkout_id' => null,
+            ]);
+        }
+
+        $topUp = $walletService->createTopUpCheckout($player, $payload);
+
+        $this->assertSame('cs_recovered_123', $topUp->provider_checkout_id);
+        $this->assertSame('https://paymongo.test/checkout/cs_recovered_123', $topUp->checkout_url);
+        $this->assertDatabaseCount('wallet_top_ups', 1);
+        Http::assertSentCount(2);
+        Http::assertSent(fn (Request $request): bool => $request->hasHeader(
+            'Idempotency-Key',
+            $payload['idempotency_key']
+        ));
     }
 
     public function test_admin_can_approve_withdrawal_and_debit_wallet_once(): void
@@ -426,6 +495,120 @@ class WalletApiTest extends TestCase
             ],
             $body
         )->assertUnauthorized();
+    }
+
+    public function test_paymongo_webhook_rejects_requests_when_secret_is_not_configured(): void
+    {
+        config(['services.paymongo.webhook_secret' => null]);
+
+        $body = json_encode([
+            'data' => [
+                'id' => 'evt_unsigned',
+                'type' => 'event',
+                'attributes' => [
+                    'type' => 'checkout_session.payment.paid',
+                ],
+            ],
+        ]);
+
+        $this->call(
+            'POST',
+            '/api/v1/webhooks/paymongo',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_PAYMONGO_SIGNATURE' => 'unsigned',
+            ],
+            $body
+        )->assertUnauthorized();
+
+        $this->assertDatabaseCount('paymongo_webhook_events', 0);
+    }
+
+    public function test_paid_webhook_recovers_from_earlier_failed_event_and_is_deduplicated(): void
+    {
+        $this->seed(RbacSeeder::class);
+        config(['services.paymongo.webhook_secret' => 'test-secret']);
+
+        $player = User::factory()->create();
+        $player->assignRole('player');
+        $wallet = Wallet::query()->create([
+            'user_id' => $player->id,
+            'balance_bz_minor' => 1000,
+        ]);
+        $topUp = WalletTopUp::query()->create([
+            'user_id' => $player->id,
+            'wallet_id' => $wallet->id,
+            'amount_php_minor' => 2500,
+            'amount_bz_minor' => 2500,
+            'status' => WalletTopUp::STATUS_PENDING,
+            'reference' => 'BLEYDPH-ORDERING',
+            'provider' => 'paymongo',
+            'provider_checkout_id' => 'cs_ordering',
+        ]);
+
+        $failedPayload = [
+            'data' => [
+                'id' => 'evt_failed_ordering',
+                'type' => 'event',
+                'attributes' => [
+                    'type' => 'checkout_session.payment.failed',
+                    'data' => [
+                        'id' => 'cs_ordering',
+                        'type' => 'checkout_session',
+                        'attributes' => [
+                            'metadata' => ['wallet_top_up_id' => $topUp->id],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        $this->postSignedPayMongoWebhook($failedPayload)->assertOk();
+        $this->assertDatabaseHas('wallet_top_ups', [
+            'id' => $topUp->id,
+            'status' => WalletTopUp::STATUS_FAILED,
+        ]);
+
+        $paidPayload = [
+            'data' => [
+                'id' => 'evt_paid_ordering',
+                'type' => 'event',
+                'attributes' => [
+                    'type' => 'checkout_session.payment.paid',
+                    'data' => [
+                        'id' => 'cs_ordering',
+                        'type' => 'checkout_session',
+                        'attributes' => [
+                            'status' => 'succeeded',
+                            'metadata' => ['wallet_top_up_id' => $topUp->id],
+                            'payments' => [['id' => 'pay_ordering']],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        $this->postSignedPayMongoWebhook($paidPayload)->assertOk();
+        $this->postSignedPayMongoWebhook($paidPayload)->assertOk();
+
+        $this->assertDatabaseHas('wallet_top_ups', [
+            'id' => $topUp->id,
+            'status' => WalletTopUp::STATUS_PAID,
+            'provider_payment_id' => 'pay_ordering',
+        ]);
+        $this->assertDatabaseHas('wallets', [
+            'id' => $wallet->id,
+            'balance_bz_minor' => 3500,
+        ]);
+        $this->assertSame(1, WalletTransaction::query()
+            ->where('source_type', WalletTopUp::class)
+            ->where('source_id', $topUp->id)
+            ->where('category', WalletTransaction::CATEGORY_TOP_UP)
+            ->count());
+        $this->assertDatabaseCount('paymongo_webhook_events', 2);
     }
 
     public function test_paymongo_webhook_credits_wallet_when_signature_is_valid(): void
@@ -702,5 +885,26 @@ class WalletApiTest extends TestCase
             'id' => $wallet->id,
             'balance_bz_minor' => 2500,
         ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function postSignedPayMongoWebhook(array $payload): TestResponse
+    {
+        $body = json_encode($payload);
+
+        return $this->call(
+            'POST',
+            '/api/v1/webhooks/paymongo',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_PAYMONGO_SIGNATURE' => hash_hmac('sha256', $body, 'test-secret'),
+            ],
+            $body
+        );
     }
 }

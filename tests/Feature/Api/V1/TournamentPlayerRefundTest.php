@@ -150,6 +150,29 @@ class TournamentPlayerRefundTest extends TestCase
         ]);
     }
 
+    public function test_organizer_cannot_refund_a_paid_registration_after_tournament_start_or_completion(): void
+    {
+        [$tournament, $player, $seat] = $this->seatChargedPlayer();
+        $organizer = User::query()->find($tournament->organizer_user_id);
+        Sanctum::actingAs($organizer);
+
+        foreach (['ongoing', 'completed'] as $status) {
+            $tournament->update(['status' => $status]);
+
+            $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$seat->id}/refund")
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors('status');
+
+            $this->assertSame(15000, (int) Wallet::query()->where('user_id', $player->id)->value('balance_bz_minor'));
+            $this->assertSame(35000, (int) Wallet::query()->where('user_id', $organizer->id)->value('balance_bz_minor'));
+            $this->assertDatabaseHas('tournament_players', ['id' => $seat->id]);
+            $this->assertDatabaseMissing('wallet_transactions', [
+                'source_id' => $seat->id,
+                'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION_REFUND,
+            ]);
+        }
+    }
+
     public function test_refund_is_idempotent_and_does_not_double_credit(): void
     {
         [$tournament, $player, $seat] = $this->seatChargedPlayer();

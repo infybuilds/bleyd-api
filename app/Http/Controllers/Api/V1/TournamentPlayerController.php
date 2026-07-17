@@ -232,11 +232,46 @@ class TournamentPlayerController extends Controller
         $player = $this->resolveTournamentPlayer($tournament, $player);
         $this->ensureRegisteredParticipant($player);
 
-        $this->refundTournamentRegistrationFeeIfCharged($tournament, $player);
+        $player = DB::transaction(function () use ($tournament, $player): TournamentPlayer {
+            $lockedTournament = Tournament::query()
+                ->whereKey($tournament->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+            $lockedPlayer = TournamentPlayer::query()
+                ->whereKey($player->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            abort_if(
+                (int) $lockedPlayer->tournament_id !== (int) $lockedTournament->id,
+                Response::HTTP_NOT_FOUND,
+            );
+
+            $this->ensureRegisteredParticipant($lockedPlayer);
+            $this->ensureRegistrationRefundAllowed($lockedTournament);
+            $this->refundTournamentRegistrationFeeIfCharged($lockedTournament, $lockedPlayer);
+
+            return $lockedPlayer;
+        });
 
         $player->load(['playerProfile', 'category', 'checkedInByUser', 'walletTransactions']);
 
         return new TournamentPlayerResource($player);
+    }
+
+    private function ensureRegistrationRefundAllowed(Tournament $tournament): void
+    {
+        if (! in_array($tournament->status, ['draft', 'registration_open', 'registration_closed'], true)) {
+            throw ValidationException::withMessages([
+                'status' => ['Registration fees cannot be refunded after the tournament has started.'],
+            ]);
+        }
+
+        if ($tournament->rounds()->exists() || $tournament->matches()->exists()) {
+            throw ValidationException::withMessages([
+                'status' => ['Registration fees cannot be refunded after bracket generation.'],
+            ]);
+        }
     }
 
     /**

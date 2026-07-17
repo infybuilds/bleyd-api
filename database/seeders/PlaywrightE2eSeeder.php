@@ -6,9 +6,12 @@ use App\Models\Battle;
 use App\Models\Tournament;
 use App\Models\TournamentMatch;
 use App\Models\TournamentPlayer;
+use App\Models\TournamentRegistration;
 use App\Models\TournamentRound;
 use App\Models\TournamentStation;
 use App\Models\User;
+use App\Models\Wallet;
+use App\Models\WalletTransaction;
 use App\Services\Auth\PlayerProfileSyncService;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
@@ -151,7 +154,7 @@ class PlaywrightE2eSeeder extends Seeder
             'draws' => 0,
             'score' => 2,
         ]);
-        TournamentPlayer::query()->updateOrCreate(
+        $completedRegisteredPlayer = TournamentPlayer::query()->updateOrCreate(
             [
                 'tournament_id' => $completedTournament->id,
                 'player_profile_id' => $playerOneProfile->id,
@@ -162,6 +165,40 @@ class PlaywrightE2eSeeder extends Seeder
                 'status' => 'active',
                 'checked_in_at' => now(),
                 'checked_in_by' => $organizer->id,
+            ],
+        );
+        TournamentRegistration::query()->updateOrCreate(
+            ['tournament_id' => $completedTournament->id],
+            [
+                'registration_type' => 'open_signup',
+                'fee_type' => 'paid',
+                'fee_amount' => 50,
+                'require_payment' => true,
+            ],
+        );
+        $completedPlayerWallet = Wallet::query()->updateOrCreate(
+            ['user_id' => $playerOne->id],
+            ['balance_bz_minor' => 15000],
+        );
+        Wallet::query()->updateOrCreate(
+            ['user_id' => $organizer->id],
+            ['balance_bz_minor' => 35000],
+        );
+        WalletTransaction::query()->updateOrCreate(
+            ['reference' => 'BLEYD-E2E-COMPLETED-REGISTRATION'],
+            [
+                'wallet_id' => $completedPlayerWallet->id,
+                'user_id' => $playerOne->id,
+                'actor_user_id' => $playerOne->id,
+                'player_profile_id' => $playerOneProfile->id,
+                'type' => WalletTransaction::TYPE_DEBIT,
+                'category' => WalletTransaction::CATEGORY_TOURNAMENT_REGISTRATION,
+                'amount_bz_minor' => 5000,
+                'balance_before_bz_minor' => 20000,
+                'balance_after_bz_minor' => 15000,
+                'source_type' => TournamentPlayer::class,
+                'source_id' => $completedRegisteredPlayer->id,
+                'notes' => 'E2E completed paid tournament registration.',
             ],
         );
 

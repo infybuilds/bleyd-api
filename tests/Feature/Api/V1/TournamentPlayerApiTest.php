@@ -561,7 +561,7 @@ class TournamentPlayerApiTest extends TestCase
             ->assertJsonValidationErrors(['checked_in_at']);
     }
 
-    public function test_player_cannot_request_withdrawal_after_tournament_has_started(): void
+    public function test_player_cannot_request_withdrawal_after_tournament_has_started_or_completed(): void
     {
         $organizer = User::factory()->create();
         $playerUser = User::factory()->create();
@@ -570,7 +570,7 @@ class TournamentPlayerApiTest extends TestCase
         $tournament = Tournament::query()->create([
             'organizer_user_id' => $organizer->id,
             'title' => 'Started Cup',
-            'status' => 'ongoing',
+            'status' => 'registration_open',
             'starts_at' => now()->subMinute(),
         ]);
 
@@ -583,9 +583,18 @@ class TournamentPlayerApiTest extends TestCase
 
         Sanctum::actingAs($playerUser);
 
-        $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}/withdrawal-request")
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['status']);
+        foreach (['ongoing', 'completed'] as $status) {
+            $tournament->update(['status' => $status]);
+
+            $this->postJson("/api/v1/tournaments/{$tournament->id}/players/{$player->id}/withdrawal-request")
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors(['status']);
+
+            $this->assertDatabaseHas('tournament_players', [
+                'id' => $player->id,
+                'withdrawal_status' => TournamentPlayer::WITHDRAWAL_NONE,
+            ]);
+        }
     }
 
     public function test_non_organizer_non_owner_cannot_remove_player_entry(): void

@@ -39,6 +39,7 @@ return [
     'allowed_headers' => [
         'Content-Type',
         'Authorization',
+        'Idempotency-Key',
         'X-Requested-With',
         'X-XSRF-TOKEN',
         'X-Active-Player-Profile',

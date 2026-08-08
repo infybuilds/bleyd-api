@@ -66,6 +66,7 @@ class UpdateTournamentRequest extends FormRequest
                     'cancelled',
                 ]),
             ],
+            'visibility' => ['sometimes', Rule::in(['public', 'private'])],
             'starts_at' => [
                 'sometimes',
                 'nullable',

@@ -32,6 +32,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'permission' => PermissionMiddleware::class,
             'role_or_permission' => RoleOrPermissionMiddleware::class,
             'not_suspended' => \App\Http\Middleware\EnsureAccountNotSuspended::class,
+            'tournament_visible' => \App\Http\Middleware\EnsureTournamentIsVisible::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

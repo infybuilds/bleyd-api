@@ -45,6 +45,14 @@ class PublicHomeApiTest extends TestCase
             'starts_at' => now()->subDays(5),
         ]);
 
+        Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Private Test Cup',
+            'status' => 'registration_open',
+            'visibility' => 'private',
+            'starts_at' => now()->addDay(),
+        ]);
+
         $type = RankingType::query()->create([
             'code' => 'battle',
             'name' => 'Battle',

@@ -68,6 +68,52 @@ class TournamentApiTest extends TestCase
         $this->assertFalse($ids->contains((int) $completed->id));
     }
 
+    public function test_discovery_lists_public_and_private_tournaments_with_visibility(): void
+    {
+        $organizer = User::factory()->create();
+
+        $publicTournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Public Cup',
+            'status' => 'registration_open',
+            'visibility' => 'public',
+            'starts_at' => now()->addDay(),
+        ]);
+
+        $privateTournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Private Test Cup',
+            'status' => 'registration_open',
+            'visibility' => 'private',
+            'starts_at' => now()->addDays(2),
+        ]);
+
+        $discoveryResponse = $this->getJson('/api/v1/tournaments?per_page=100')
+            ->assertOk();
+        $discoveryIds = collect($discoveryResponse->json('data'))
+            ->pluck('id')
+            ->map(static fn ($id): int => (int) $id);
+
+        $this->assertTrue($discoveryIds->contains((int) $publicTournament->id));
+        $this->assertTrue($discoveryIds->contains((int) $privateTournament->id));
+        $this->assertSame(
+            'private',
+            collect($discoveryResponse->json('data'))
+                ->firstWhere('id', $privateTournament->id)['visibility'] ?? null
+        );
+
+        Sanctum::actingAs($organizer);
+
+        $ownerIds = collect($this->getJson('/api/v1/tournaments?scope=your&per_page=100')
+            ->assertOk()
+            ->json('data'))
+            ->pluck('id')
+            ->map(static fn ($id): int => (int) $id);
+
+        $this->assertTrue($ownerIds->contains((int) $publicTournament->id));
+        $this->assertTrue($ownerIds->contains((int) $privateTournament->id));
+    }
+
     public function test_can_list_tournaments_with_filters_and_search(): void
     {
         $organizer = User::factory()->create();
@@ -300,6 +346,51 @@ class TournamentApiTest extends TestCase
             ->assertJsonPath('data.category.id', $category->id)
             ->assertJsonPath('data.type.id', $type->id)
             ->assertJsonPath('data.format.id', $format->id);
+    }
+
+    public function test_private_tournament_overview_is_public_but_nested_content_requires_access(): void
+    {
+        $organizer = User::factory()->create();
+        $participant = User::factory()->create();
+        $unrelatedViewer = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Private Detail Cup',
+            'status' => 'ongoing',
+            'visibility' => 'private',
+        ]);
+
+        TournamentPlayer::query()->create([
+            'tournament_id' => $tournament->id,
+            'user_id' => $participant->id,
+            'player_profile_id' => $this->ensureAccountProfileId($participant),
+            'status' => 'active',
+        ]);
+
+        $this->getJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertOk()
+            ->assertJsonPath('data.visibility', 'private')
+            ->assertJsonPath('data.viewer_can_access_private_content', false);
+        $this->getJson("/api/v1/tournaments/{$tournament->id}/rounds")->assertNotFound();
+
+        Sanctum::actingAs($unrelatedViewer);
+        $this->getJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertOk()
+            ->assertJsonPath('data.viewer_can_access_private_content', false);
+        $this->getJson("/api/v1/tournaments/{$tournament->id}/players")->assertNotFound();
+
+        Sanctum::actingAs($participant);
+        $this->getJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertOk()
+            ->assertJsonPath('data.visibility', 'private')
+            ->assertJsonPath('data.viewer_can_access_private_content', true);
+        $this->getJson("/api/v1/tournaments/{$tournament->id}/rounds")->assertOk();
+
+        Sanctum::actingAs($organizer);
+        $this->getJson("/api/v1/tournaments/{$tournament->id}")
+            ->assertOk()
+            ->assertJsonPath('data.viewer_can_access_private_content', true);
     }
 
     public function test_guest_cannot_create_tournament(): void
@@ -594,6 +685,30 @@ class TournamentApiTest extends TestCase
         Storage::disk('public')->assertMissing($paymentProofPath);
     }
 
+    public function test_organizer_can_change_visibility_while_tournament_is_ongoing(): void
+    {
+        $organizer = $this->createActiveOrganizer();
+        Sanctum::actingAs($organizer);
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Live Visibility Cup',
+            'status' => 'ongoing',
+            'visibility' => 'public',
+        ]);
+
+        $this->patchJson("/api/v1/tournaments/{$tournament->id}", [
+            'visibility' => 'private',
+        ])->assertOk()
+            ->assertJsonPath('data.visibility', 'private');
+
+        $this->assertDatabaseHas('tournaments', [
+            'id' => $tournament->id,
+            'status' => 'ongoing',
+            'visibility' => 'private',
+        ]);
+    }
+
     public function test_organizer_cannot_delete_ongoing_tournament(): void
     {
         $user = $this->createActiveOrganizer();
@@ -806,6 +921,7 @@ class TournamentApiTest extends TestCase
                     'organizer_user_id',
                     'title',
                     'status',
+                    'visibility',
                     'players_count',
                     'organizer_user',
                     'created_at',

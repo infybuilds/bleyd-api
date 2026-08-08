@@ -23,6 +23,7 @@ class Tournament extends Model
         'description',
         'banner_path',
         'status',
+        'visibility',
         'slug',
         'starts_at',
         'ends_at',

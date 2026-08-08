@@ -3,6 +3,7 @@
 namespace App\Http\Resources\Api\V1;
 
 use App\Models\PlayerProfile;
+use App\Models\User;
 use App\Services\Auth\ActivePlayerProfileResolver;
 use App\Services\Tournament\DeleteTournamentService;
 use App\Services\Tournament\SwissRoundsConfigService;
@@ -60,6 +61,10 @@ class TournamentResource extends JsonResource
         );
         $viewerCanDelete = ! $viewerActingAsChild
             && app(DeleteTournamentService::class)->canDelete($viewer, $this->resource);
+        $viewerCanAccessPrivateContent = $this->visibility !== 'private'
+            || $isOrganizerOwner
+            || ($viewer instanceof User && $viewer->hasAnyRole(['admin', 'moderator']))
+            || in_array($viewerStatus, ['pending', 'active'], true);
 
         return [
             'id' => $this->id,
@@ -75,6 +80,7 @@ class TournamentResource extends JsonResource
             'banner_path' => $this->banner_path,
             'banner_url' => $this->bannerUrl($this->banner_path),
             'status' => $this->status,
+            'visibility' => $this->visibility,
             'starts_at' => $this->starts_at,
             'ends_at' => $this->ends_at,
             'max_players' => $this->max_players,
@@ -134,6 +140,7 @@ class TournamentResource extends JsonResource
                 }
             ),
             'viewer_can_open' => $viewerCanOpen,
+            'viewer_can_access_private_content' => $viewerCanAccessPrivateContent,
             'viewer_can_delete' => $viewerCanDelete,
             'viewer_requires_check_in' => $viewerRequiresCheckIn,
             'viewer_waiting_for_admin_check_in' => $viewerWaitingForAdminCheckIn,

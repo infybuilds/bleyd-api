@@ -79,6 +79,7 @@ class StoreTournamentRequest extends FormRequest
                     'cancelled',
                 ]),
             ],
+            'visibility' => ['sometimes', Rule::in(['public', 'private'])],
             'starts_at' => ['nullable', 'date', 'after_or_equal:today'],
             'ends_at' => ['nullable', 'date', 'after_or_equal:starts_at'],
             'max_players' => ['nullable', 'integer', 'min:1'],

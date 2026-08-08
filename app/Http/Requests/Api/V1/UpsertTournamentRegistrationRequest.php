@@ -43,29 +43,27 @@ class UpsertTournamentRegistrationRequest extends FormRequest
                 return;
             }
 
-            if (! $tournament->registration()->exists()) {
-                return;
-            }
+            if ($tournament->registration()->exists()) {
+                // PRD-27: the fee is editable while the tournament is still in its registration
+                // period (draft or registration_open, before it starts). New registrations are
+                // charged the live fee; already-paid players keep their recorded amount (PRD-13),
+                // so an edit never re-charges or refunds retroactively. Outside the window the fee
+                // fields are locked with a clear message.
+                $startsAt = $tournament->starts_at;
+                $withinRegistrationWindow = in_array((string) $tournament->status, ['draft', 'registration_open'], true)
+                    && ($startsAt === null || $startsAt->isFuture());
 
-            // PRD-27: the fee is editable while the tournament is still in its registration
-            // period (draft or registration_open, before it starts). New registrations are
-            // charged the live fee; already-paid players keep their recorded amount (PRD-13),
-            // so an edit never re-charges or refunds retroactively. Outside the window the fee
-            // fields are locked with a clear message.
-            $startsAt = $tournament->starts_at;
-            $withinRegistrationWindow = in_array((string) $tournament->status, ['draft', 'registration_open'], true)
-                && ($startsAt === null || $startsAt->isFuture());
+                if (! $withinRegistrationWindow) {
+                    foreach (['fee_type', 'fee_amount', 'require_payment'] as $field) {
+                        if (! $this->exists($field)) {
+                            continue;
+                        }
 
-            if (! $withinRegistrationWindow) {
-                foreach (['fee_type', 'fee_amount', 'require_payment'] as $field) {
-                    if (! $this->exists($field)) {
-                        continue;
+                        $validator->errors()->add(
+                            $field,
+                            'The registration fee can only be edited while registration is open, before the tournament starts.'
+                        );
                     }
-
-                    $validator->errors()->add(
-                        $field,
-                        'The registration fee can only be edited while registration is open, before the tournament starts.'
-                    );
                 }
             }
 
@@ -89,7 +87,12 @@ class UpsertTournamentRegistrationRequest extends FormRequest
                 }
             }
 
-            if ($this->exists('fee_amount') && $feeType !== 'paid') {
+            if (
+                $this->exists('fee_amount')
+                && $feeAmount !== null
+                && $feeAmount !== ''
+                && $feeType !== 'paid'
+            ) {
                 $validator->errors()->add(
                     'fee_amount',
                     'Only paid tournaments may define a registration fee.'

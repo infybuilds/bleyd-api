@@ -21,6 +21,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 
 class TournamentController extends Controller
@@ -64,6 +65,7 @@ class TournamentController extends Controller
             'city',
         ]);
         $tournament->loadCount('players');
+        $this->forgetPublicHomeFeed();
 
         return (new TournamentResource($tournament))
             ->response()
@@ -129,6 +131,7 @@ class TournamentController extends Controller
             'city',
         ]);
         $tournament->loadCount('players');
+        $this->forgetPublicHomeFeed();
 
         return new TournamentResource($tournament);
     }
@@ -147,6 +150,7 @@ class TournamentController extends Controller
         );
 
         $this->deleteTournamentService->handle($user, $tournament);
+        $this->forgetPublicHomeFeed();
 
         return response()->noContent();
     }
@@ -226,6 +230,11 @@ class TournamentController extends Controller
     private function storeTournamentBanner(UploadedFile $file, int $tournamentId): string
     {
         return $file->store("tournament-banners/{$tournamentId}", 'public');
+    }
+
+    private function forgetPublicHomeFeed(): void
+    {
+        Cache::forget('public_home_feed:v3');
     }
 
     /**

@@ -52,6 +52,7 @@ class ListPublicHomeFeedService
         return Tournament::query()
             ->select(['id', 'slug', 'title', 'starts_at', 'city_id'])
             ->with(['city:id,name'])
+            ->where('visibility', 'public')
             ->whereNotIn('status', self::UPCOMING_EXCLUDED_STATUSES)
             ->where(function (Builder $builder): void {
                 $builder

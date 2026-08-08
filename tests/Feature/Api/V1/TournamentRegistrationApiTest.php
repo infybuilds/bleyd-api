@@ -154,6 +154,44 @@ class TournamentRegistrationApiTest extends TestCase
         ]);
     }
 
+    public function test_organizer_can_switch_paid_registration_to_free(): void
+    {
+        $organizer = User::factory()->create();
+
+        $tournament = Tournament::query()->create([
+            'organizer_user_id' => $organizer->id,
+            'title' => 'Free Registration Cup',
+            'status' => 'registration_open',
+            'starts_at' => now()->addDays(7),
+        ]);
+
+        TournamentRegistration::query()->create([
+            'tournament_id' => $tournament->id,
+            'registration_type' => 'open_signup',
+            'fee_type' => 'paid',
+            'fee_amount' => 50,
+            'require_payment' => true,
+        ]);
+
+        Sanctum::actingAs($organizer);
+
+        $this->patchJson("/api/v1/tournaments/{$tournament->id}/registrations", [
+            'fee_type' => 'free',
+            'fee_amount' => null,
+            'require_payment' => false,
+        ])->assertOk()
+            ->assertJsonPath('data.fee_type', 'free')
+            ->assertJsonPath('data.fee_amount', null)
+            ->assertJsonPath('data.require_payment', false);
+
+        $this->assertDatabaseHas('tournament_registrations', [
+            'tournament_id' => $tournament->id,
+            'fee_type' => 'free',
+            'fee_amount' => null,
+            'require_payment' => 0,
+        ]);
+    }
+
     public function test_organizer_cannot_edit_registration_fee_after_tournament_starts(): void
     {
         // PRD-27: once the tournament has started the fee window is closed.

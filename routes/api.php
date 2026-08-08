@@ -75,16 +75,18 @@ Route::prefix('v1')->group(function (): void {
 
     Route::get('/tournaments', [TournamentController::class, 'index']);
     Route::get('/tournaments/{tournament}', [TournamentController::class, 'show']);
-    Route::get('/tournaments/{tournament}/rounds', [TournamentRoundController::class, 'index']);
-    Route::get('/tournaments/{tournament}/rounds/{round}', [TournamentRoundController::class, 'show']);
-    Route::get('/tournaments/{tournament}/registrations', [TournamentRegistrationController::class, 'show']);
-    Route::get('/tournaments/{tournament}/stations', [TournamentStationController::class, 'index']);
-    Route::get('/tournaments/{tournament}/stations/{station}', [TournamentStationController::class, 'show']);
-    Route::get('/tournaments/{tournament}/matches', [TournamentMatchController::class, 'index']);
-    Route::get('/tournaments/{tournament}/matches/{match}', [TournamentMatchController::class, 'show']);
-    Route::get('/tournaments/{tournament}/players', [TournamentPlayerController::class, 'index']);
-    Route::get('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'show']);
-    Route::get('/tournaments/{tournament}/standings', [TournamentStandingsController::class, 'show']);
+    Route::middleware('tournament_visible')->group(function (): void {
+        Route::get('/tournaments/{tournament}/rounds', [TournamentRoundController::class, 'index']);
+        Route::get('/tournaments/{tournament}/rounds/{round}', [TournamentRoundController::class, 'show']);
+        Route::get('/tournaments/{tournament}/registrations', [TournamentRegistrationController::class, 'show']);
+        Route::get('/tournaments/{tournament}/stations', [TournamentStationController::class, 'index']);
+        Route::get('/tournaments/{tournament}/stations/{station}', [TournamentStationController::class, 'show']);
+        Route::get('/tournaments/{tournament}/matches', [TournamentMatchController::class, 'index']);
+        Route::get('/tournaments/{tournament}/matches/{match}', [TournamentMatchController::class, 'show']);
+        Route::get('/tournaments/{tournament}/players', [TournamentPlayerController::class, 'index']);
+        Route::get('/tournaments/{tournament}/players/{player}', [TournamentPlayerController::class, 'show']);
+        Route::get('/tournaments/{tournament}/standings', [TournamentStandingsController::class, 'show']);
+    });
     Route::post('/webhooks/paymongo', [PayMongoWebhookController::class, 'handle']);
 
     Route::middleware(['auth:sanctum', 'verified', 'not_suspended'])->group(function (): void {

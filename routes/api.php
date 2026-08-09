@@ -27,6 +27,7 @@ use App\Http\Controllers\Api\V1\PublicBladerProfileController;
 use App\Http\Controllers\Api\V1\PublicHomeController;
 use App\Http\Controllers\Api\V1\RankingController;
 use App\Http\Controllers\Api\V1\RequestImageController;
+use App\Http\Controllers\Api\V1\TournamentActivityLogController;
 use App\Http\Controllers\Api\V1\TournamentBracketGenerationController;
 use App\Http\Controllers\Api\V1\TournamentController;
 use App\Http\Controllers\Api\V1\TournamentMatchController;
@@ -77,6 +78,7 @@ Route::prefix('v1')->group(function (): void {
     Route::get('/tournaments/{tournament}', [TournamentController::class, 'show']);
     Route::middleware('tournament_visible')->group(function (): void {
         Route::get('/tournaments/{tournament}/rounds', [TournamentRoundController::class, 'index']);
+        Route::get('/tournaments/{tournament}/activity-logs', [TournamentActivityLogController::class, 'index']);
         Route::get('/tournaments/{tournament}/rounds/{round}', [TournamentRoundController::class, 'show']);
         Route::get('/tournaments/{tournament}/registrations', [TournamentRegistrationController::class, 'show']);
         Route::get('/tournaments/{tournament}/stations', [TournamentStationController::class, 'index']);

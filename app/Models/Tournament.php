@@ -99,6 +99,11 @@ class Tournament extends Model
         return $this->hasMany(TournamentPlayer::class);
     }
 
+    public function activityLogs(): HasMany
+    {
+        return $this->hasMany(TournamentActivityLog::class);
+    }
+
     public function viewerPlayer(): HasOne
     {
         return $this->hasOne(TournamentPlayer::class);

@@ -3,6 +3,13 @@
 namespace App\Providers;
 
 use App\Models\Tournament;
+use App\Models\TournamentMatch;
+use App\Models\TournamentPlayer;
+use App\Models\TournamentRegistration;
+use App\Models\TournamentRound;
+use App\Models\TournamentStation;
+use App\Models\WalletTransaction;
+use App\Observers\TournamentActivityObserver;
 use App\Policies\TournamentPolicy;
 use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Auth\Notifications\VerifyEmail;
@@ -33,6 +40,18 @@ class AppServiceProvider extends ServiceProvider
         $this->validateRuntimeConfiguration();
 
         Gate::policy(Tournament::class, TournamentPolicy::class);
+
+        foreach ([
+            Tournament::class,
+            TournamentRegistration::class,
+            TournamentPlayer::class,
+            TournamentRound::class,
+            TournamentMatch::class,
+            TournamentStation::class,
+            WalletTransaction::class,
+        ] as $model) {
+            $model::observe(TournamentActivityObserver::class);
+        }
 
         VerifyEmail::toMailUsing(function (object $notifiable, string $url): MailMessage {
             return (new MailMessage)
